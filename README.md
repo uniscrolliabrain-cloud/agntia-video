@@ -4,9 +4,19 @@ Un estudio de podcast en tu navegador: importa cámara, avatares, audios y B-rol
 
 **Versión 0.4 (MVP), para Windows y servidores Linux.** Funciona sin claves para cargar archivos, editar cortes, previsualizar y exportar. DeepSeek y Gemini son opcionales y se configuran después. No incluye claves ni créditos. Incluye un pequeño modelo RNNoise para limpiar voz localmente, sin API.
 
-## Integrarlo con tus agentes y Hono
+## Arquitectura actual: capacidad audiovisual de AgntiaPro
 
-Incluye el paquete TypeScript `@agntia/video`, compatible con pnpm, un adaptador Hono con autenticación y 16 herramientas para tus agentes (17 con subidas autorizadas). Los agentes pueden crear/editar los mismos proyectos que una persona, configurar voz y música, detectar beats, generar previsualizaciones y consultar/descargar entregas. El motor Python/FFmpeg sigue ejecutándose como servicio; no necesita reescribirse en TypeScript.
+Agntia-video es un repositorio hijo especializado en producción audiovisual, no una aplicación empresarial soberana ni un sistema multiagente independiente. Su estudio es una superficie profesional de autoría y revisión; el motor Python/FFmpeg aporta capacidades al runtime de `agente`, consumidas desde Agntia Code y otras superficies autorizadas.
+
+**Slow propone → Kernel valida → Runtime ejecuta → Fast comunica.** Los agentes visibles representan y comunican el trabajo; no poseen autoridad de ejecución. El padre gobierna identidad, tenant, asignaciones, permisos, SOPs, aprobaciones, trabajos durables, recibos, eventos y trazabilidad. El hijo valida sus contratos y ejecuta operaciones audiovisuales delimitadas bajo autoridad delegada. La edición humana y conversacional converge sobre los mismos documentos versionados.
+
+La arquitectura objetivo es multitenant, con aislamiento de proyectos, medios, credenciales y artefactos, presupuestos y reconciliación. El MVP local descrito abajo es un baseline legacy de implementación, no un límite del producto objetivo ni evidencia de que esos controles ya estén certificados. El token global y la cola local no constituyen una frontera multitenant válida. NO_GO para producción compartida hasta verificar los gates de integración, seguridad y dogfooding.
+
+Las capacidades de IAMotion y otros repositorios se componen mediante el runtime padre, sin escrituras cruzadas ni duplicación de autoridad. Exportar no equivale a publicar. Véanse [arquitectura de fábrica](docs/factory/00-README.md) e [interfaces y autoridad](docs/factory/05-INTERFACES-ADAPTERS.md).
+
+## Integración mediante SDK y Hono
+
+Incluye el paquete TypeScript `@agntia/video`, compatible con pnpm, un adaptador Hono con autenticación y 16 herramientas para tus agentes (17 con subidas autorizadas). El runtime, mediante capacidades autorizadas, puede crear/editar los mismos proyectos que una persona, configurar voz y música, detectar beats, generar previsualizaciones y consultar/descargar entregas. El motor Python/FFmpeg sigue ejecutándose como servicio; no necesita reescribirse en TypeScript.
 
 Consulta la [instalación para TypeScript, Hono y agentes](docs/typescript-agents.md), los [ejemplos](examples/) y la [guía de agentes](AGENTS.md). El paquete se instala desde GitHub o desde su artefacto compilado; no está publicado en npm.
 
@@ -101,7 +111,7 @@ cp .env.example .env
 .venv/bin/python -m uvicorn agntia.app:app --host 0.0.0.0 --port 8000 --workers 1
 ```
 
-Para uso remoto configura **AGNTIA_ACCESS_TOKEN**, HTTPS en el proxy inverso y límites de subida adecuados. El navegador pide ese token y lo guarda en cookie HttpOnly. Sin token, el backend rechaza clientes remotos. No expongas el puerto sin HTTPS; el estudio está pensado para un propietario de confianza, no para alojar usuarios independientes. Detrás de un proxy, configura correctamente la confianza en sus cabeceras y conserva el host original para la comprobación de origen. No añadas `--workers` mayor que 1: la cola de trabajo es de un proceso.
+Para uso remoto configura **AGNTIA_ACCESS_TOKEN**, HTTPS en el proxy inverso y límites de subida adecuados. El navegador pide ese token y lo guarda en cookie HttpOnly. Sin token, el backend rechaza clientes remotos. No expongas el puerto sin HTTPS; esta configuración legacy solo es apta para un entorno aislado de desarrollo con un propietario de confianza; no habilita el despliegue multitenant objetivo. Detrás de un proxy, configura correctamente la confianza en sus cabeceras y conserva el host original para la comprobación de origen. No añadas `--workers` mayor que 1: la cola de trabajo es de un proceso.
 
 Alternativa con Docker Compose (Docker Desktop en Windows o Docker Engine en Linux):
 
@@ -127,14 +137,14 @@ docs/              Arquitectura, decisiones y referencias
 
 **GitHub contiene el código; la aplicación recibe las grabaciones.** Por tamaño y privacidad, vídeos, audios, claves, proyectos y cachés quedan excluidos del historial público. Comparte grabaciones mediante el almacenamiento del servidor si lo necesitas.
 
-## Límites de esta versión
+## Límites del baseline MVP (no del producto objetivo)
 
 - La sincronización entre pistas es manual, mediante inicios de imagen/audio. No mezcla varias voces simultáneas, no hace multicámara simultáneo ni detecta automáticamente qué cámara corresponde a cada voz.
 - El B-roll sustituye la imagen de un corte mientras mantiene el audio elegido; no hay capas visuales, transiciones, doblaje ni generación de avatares. Sí admite una pista musical mezclada con el diálogo.
 - Los tiempos de Gemini son aproximados a nivel de frase. Revisa la transcripción, los recortes y los subtítulos. No hay alineación fonética ni subtítulos karaoke. Si recortas parte de una frase, su texto sigue siendo el de la frase original: ajusta el corte al límite de frase para evitar inconsistencias.
-- La elección de momentos depende del análisis y del briefing. Sin análisis, el agente debe explicarlo y no atribuir calidad al material que no ha visto. Los planes de IA se validan antes de guardarse; el agente modifica el plan, pero nunca renderiza sin pulsar un botón.
+- La elección de momentos depende del análisis y del briefing. Sin análisis, el agente debe explicarlo y no atribuir calidad al material que no ha visto. Los planes de IA se validan antes de guardarse; el MVP permite modificar el plan y requiere una acción explícita para renderizar; en la arquitectura objetivo esa acción puede proceder del runtime tras autorización del kernel.
 - Encuadre fijo (imagen completa o centro), sin seguimiento de caras. La línea de tiempo edita el plan visualmente. Las previsualizaciones se renderizan a baja resolución; los efectos de voz, subtítulos y mezcla se aplican al volver a generar la vista, no en tiempo real mientras arrastras.
-- Diseñado para un único servidor y propietario. No hay cuentas multiusuario, cuotas por usuario, reanudación de subidas, facturación ni almacenamiento S3 incluido.
+- El baseline local conserva token global y cola de un proceso. La identidad multitenant, cuotas, reanudación de subidas, facturación y almacenamiento gestionado son requisitos de evolución e integración, no capacidades certificadas en este commit.
 
 ## Desarrollo y pruebas
 
