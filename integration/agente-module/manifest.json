@@ -1,0 +1,36 @@
+{
+  "schemaVersion": 1,
+  "moduleId": "agntia-video",
+  "domain": "video",
+  "version": "0.1.0",
+  "kind": "service",
+  "state": "DECLARED",
+  "enabled": false,
+  "artifacts": [
+    {
+      "ecosystem": "npm",
+      "package": "@agntia/video",
+      "sourceDirectory": "."
+    },
+    {
+      "ecosystem": "python",
+      "package": "agntia-video",
+      "sourceDirectory": "."
+    }
+  ],
+  "sopReferences": [
+    "docs/campaigns/13-sdk-typescript-hono-y-tool-acl.md"
+  ],
+  "capabilitySources": [
+    "typescript/agents.ts",
+    "typescript/hono.ts"
+  ],
+  "capabilities": [],
+  "connectors": [
+    {
+      "category": "Análisis de medios y traducción",
+      "state": "DECLARED",
+      "enabled": false
+    }
+  ]
+}
