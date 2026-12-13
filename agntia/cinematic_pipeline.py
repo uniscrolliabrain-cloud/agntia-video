@@ -2,11 +2,12 @@
 import os
 from pydantic import Field
 from .models import StrictModel
+from .cinematic_detection import DetectionOptions
 from . import cinematic_detection as detection, cinematic_extraction as library, cinematic_analysis as analysis, storage
 
 class Batch(StrictModel):
     asset_ids: list[str] = Field(min_length=1,max_length=100)
-    detection: detection.DetectionOptions = Field(default_factory=detection.DetectionOptions)
+    detection: DetectionOptions = Field(default_factory=DetectionOptions)
     analyze: bool = False
 
 def validate(pid, options):
