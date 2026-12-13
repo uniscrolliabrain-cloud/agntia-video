@@ -456,6 +456,33 @@ def asset_shots(pid: str, aid: str):
     return asset["shot_detection"]
 
 
+class ShotReview(StrictModel):
+    revision: int
+    boundaries: list[float] = Field(max_length=10000)
+
+@app.put("/api/projects/{pid}/assets/{aid}/shots")
+def review_shots(pid: str, aid: str, data: ShotReview):
+    with storage.LOCK:
+        p = storage.read(pid)
+        if p["revision"] != data.revision:
+            raise HTTPException(409, "El proyecto cambió; recarga antes de revisar")
+        asset = next((a for a in p["assets"] if a["id"] == aid), None)
+        if not asset or not asset.get("shot_detection"):
+            raise HTTPException(404, "Detección no disponible")
+        detection = asset["shot_detection"]
+        duration = detection["duration"]
+        if any(not 0 < t < duration for t in data.boundaries):
+            raise ValueError("Límites fuera del vídeo")
+        bounds = [0.0, *sorted(set(data.boundaries)), duration]
+        detection["shots"] = [{"index":i,"start":a,"end":b,"duration":b-a,
+            "boundary":"source_start" if i==0 else "human_review"}
+            for i,(a,b) in enumerate(zip(bounds,bounds[1:]))]
+        detection["reviewed"] = True
+        p["revision"] += 1
+        storage.write(p)
+        return {"revision":p["revision"],"detection":detection}
+
+
 from . import cinematic_extraction
 
 @app.post("/api/projects/{pid}/assets/{aid}/extract-shots")
