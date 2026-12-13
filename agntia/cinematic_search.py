@@ -5,6 +5,8 @@ import unicodedata
 import uuid
 import tempfile
 from pathlib import Path
+from typing import Literal
+from . import cinematic_embeddings as embeddings
 from pydantic import Field, model_validator
 from . import cinematic_extraction as library, storage
 from .models import StrictModel
@@ -16,6 +18,7 @@ def tokens(value):
 
 class Search(StrictModel):
     query: str = Field(default="", max_length=1000)
+    mode: Literal["lexical","semantic","hybrid"] = "lexical"
     pid: str | None = None
     aid: str | None = None
     collection: str | None = None
@@ -43,6 +46,11 @@ def search(options: Search):
         storage.identifier(options.aid)
     selected = set(read_collection(options.collection)["clip_ids"]) if options.collection else None
     query = tokens(options.query)
+    semantic = options.mode != "lexical" and bool(options.query.strip())
+    selected_model = embeddings.model() if semantic else None
+    qvector = embeddings.query_vector(options.query, selected_model) if semantic else None
+    indexed = 0
+    missing = 0
     matches = []
     for record in library.list_clips(options.pid, options.aid):
         if selected is not None and record["id"] not in selected:
@@ -61,12 +69,24 @@ def search(options: Search):
         tags = tokens(card.get("tags",[]))
         fields = tokens(json.dumps(card,ensure_ascii=False)) | tokens([s["name"] for s in record["sources"]])
         score = len(query & fields) + 3*len(query & title) + 2*len(query & tags)
-        if query and not score:
+        if semantic:
+            vector = embeddings.cached(record, selected_model)
+            if vector is None:
+                missing += 1
+                if options.mode == "semantic" or not score:
+                    continue
+                score = 0.3 * score / max(1, 6 * len(query))
+            else:
+                indexed += 1
+                cosine = embeddings.similarity(qvector, vector)
+                score = cosine if options.mode == "semantic" else 0.7 * ((cosine + 1)/2) + 0.3 * score / max(1, 6 * len(query))
+        elif query and not score:
             continue
         matches.append({"score":score,"clip":record})
     matches.sort(key=lambda x:(-x["score"],x["clip"]["id"]))
     return {"total":len(matches),"offset":options.offset,"items":matches[options.offset:options.offset+options.limit],
-            "ranking":"lexical-v1"}
+            "ranking":options.mode+"-v1" if semantic else "lexical-v1",
+            "indexed":indexed,"missing_embeddings":missing}
 
 class CollectionInput(StrictModel):
     name: str = Field(min_length=1,max_length=120)
