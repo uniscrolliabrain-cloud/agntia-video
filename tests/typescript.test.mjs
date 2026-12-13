@@ -112,3 +112,20 @@ test('Hono router requires host authorization and streams authenticated video', 
   assert.equal(stream.status, 206); assert.equal(stream.headers.get('Content-Range'), 'bytes 0-9/100');
   assert.equal(await stream.text(), '0123456789');
 });
+
+test('parent readiness is authenticated and fails closed on malformed or partial reports', async () => {
+  const ready = { ready: true, authentication_configured: true, offline: true, ffmpeg: true, storage_writable: true };
+  const make = (handler, token = 'x'.repeat(32)) => new AgntiaClient({baseUrl:'https://video.example', token, fetch:handler});
+  const valid = make(async (url, init) => {
+    assert.equal(url, 'https://video.example/api/parent/readiness');
+    assert.equal(init.headers.get('Authorization'), 'Bearer ' + 'x'.repeat(32));
+    assert.equal(init.method, 'GET');
+    return json(ready);
+  });
+  assert.deepEqual(await valid.parentReadiness(), ready);
+  for (const bad of [null, {}, {...ready, offline:false}, {...ready, ffmpeg:1}, {...ready, storage_writable:false}]) {
+    await assert.rejects(make(async () => json(bad)).parentReadiness(), AgntiaError);
+  }
+  await assert.rejects(make(async () => json({}, 401)).parentReadiness(), error => error.status === 401);
+  await assert.rejects(make(async () => { throw Error('unexpected dispatch'); }, '').parentReadiness(), TypeError);
+});
