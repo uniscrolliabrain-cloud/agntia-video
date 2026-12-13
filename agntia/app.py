@@ -504,4 +504,26 @@ def cinematic_clip_thumbnail(cid: str):
     return FileResponse(path, media_type="image/jpeg")
 
 
+from . import cinematic_analysis
+
+class ClipAnalysisRequest(StrictModel):
+    force: bool = False
+
+@app.post("/api/projects/{pid}/cinematic/clips/{cid}/analyze")
+def analyze_cinematic_clip(pid: str, cid: str, data: ClipAnalysisRequest):
+    storage.read(pid)
+    record = cinematic_extraction.read_clip(cid)
+    if not any(s["project_id"] == pid for s in record["sources"]):
+        raise HTTPException(404, "El clip no pertenece al proyecto")
+    def work(progress):
+        result = cinematic_analysis.analyze(cid, progress, force=data.force)
+        return {"clip_id": cid, "analysis_status": result["analysis_status"]}
+    return jobs.submit(pid, "cinematic_analysis", work)
+
+
+@app.put("/api/cinematic/clips/{cid}/card")
+def edit_cinematic_card(cid: str, data: cinematic_analysis.Card):
+    return cinematic_analysis.edit(cid, data)
+
+
 app.mount("/", StaticFiles(directory=STATIC, html=True), name="studio")
