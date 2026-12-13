@@ -36,7 +36,7 @@ def detect(path: Path, options: DetectionOptions, progress=lambda _: None) -> di
     result = media.run(["ffmpeg","-nostdin","-hide_banner","-loglevel","info",
         "-i",str(path),"-map","0:V:0","-an","-sn","-dn","-vf",vf,
         "-fps_mode","vfr","-f","null","-"], timeout=1800)
-    candidates = [float(t) for t in re.findall(r"\\bpts_time:([+-]?(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:[eE][+-]?\\d+)?)", result.stderr)]
+    candidates = [float(t) for t in re.findall(r"\bpts_time:([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)", result.stderr)]
     return {"algorithm": VERSION, "options": options.model_dump(),
             "duration": meta["duration"], "candidate_count": len(candidates),
             "shots": partition(meta["duration"], candidates, options.min_shot_seconds),
