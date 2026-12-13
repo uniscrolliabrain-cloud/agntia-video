@@ -456,4 +456,52 @@ def asset_shots(pid: str, aid: str):
     return asset["shot_detection"]
 
 
+from . import cinematic_extraction
+
+@app.post("/api/projects/{pid}/assets/{aid}/extract-shots")
+def extract_asset_shots(pid: str, aid: str):
+    p = storage.read(pid)
+    asset = next((a for a in p["assets"] if a["id"] == aid), None)
+    if not asset or not asset["has_video"]:
+        raise HTTPException(404, "Archivo de vídeo no encontrado")
+    if "shot_detection" not in asset:
+        raise HTTPException(409, "Detecta los planos antes de extraerlos")
+    def work(progress):
+        records = cinematic_extraction.extract(pid, asset, asset["shot_detection"], progress)
+        return {"clip_count": len(records), "clip_ids": [r["id"] for r in records]}
+    return jobs.submit(pid, "shot_extraction", work)
+
+
+@app.get("/api/cinematic/clips")
+def cinematic_clips(pid: str | None = None, aid: str | None = None):
+    if pid is not None:
+        storage.read(pid)
+    if aid is not None:
+        storage.identifier(aid)
+    return cinematic_extraction.list_clips(pid, aid)
+
+
+@app.get("/api/cinematic/clips/{cid}")
+def cinematic_clip(cid: str):
+    return cinematic_extraction.read_clip(cid)
+
+
+@app.get("/api/cinematic/clips/{cid}/media")
+def cinematic_clip_media(cid: str):
+    cinematic_extraction.read_clip(cid)
+    path = cinematic_extraction.clip_dir(cid) / "clip.mp4"
+    if not path.is_file():
+        raise HTTPException(404, "Clip no encontrado")
+    return FileResponse(path, media_type="video/mp4")
+
+
+@app.get("/api/cinematic/clips/{cid}/thumbnail")
+def cinematic_clip_thumbnail(cid: str):
+    cinematic_extraction.read_clip(cid)
+    path = cinematic_extraction.clip_dir(cid) / "thumbnail.jpg"
+    if not path.is_file():
+        raise HTTPException(404, "Miniatura no encontrada")
+    return FileResponse(path, media_type="image/jpeg")
+
+
 app.mount("/", StaticFiles(directory=STATIC, html=True), name="studio")
