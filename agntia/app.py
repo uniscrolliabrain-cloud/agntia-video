@@ -424,4 +424,36 @@ def download_plan(pid: str):
     return JSONResponse({k: p[k] for k in ("name", "briefing", "settings", "plan")}, headers={"Content-Disposition": 'attachment; filename="agntia-plan.json"'})
 
 
+from . import cinematic_detection
+
+@app.post("/api/projects/{pid}/assets/{aid}/detect-shots")
+def detect_asset_shots(pid: str, aid: str, data: cinematic_detection.DetectionOptions):
+    p = storage.read(pid)
+    asset = next((a for a in p["assets"] if a["id"] == aid), None)
+    if not asset or not asset["has_video"]:
+        raise HTTPException(404, "Archivo de vídeo no encontrado")
+    def work(progress):
+        result = cinematic_detection.detect(storage.asset_path(pid, asset), data, progress)
+        result["source_sha256"] = asset["sha256"]
+        with storage.LOCK:
+            current = storage.read(pid)
+            target = next((a for a in current["assets"] if a["id"] == aid and a["sha256"] == asset["sha256"]), None)
+            if target is None:
+                raise ValueError("El original cambió durante la detección")
+            target["shot_detection"] = result
+            current["revision"] += 1
+            storage.write(current)
+        return {"asset_id": aid, "shot_count": len(result["shots"])}
+    return jobs.submit(pid, "shot_detection", work)
+
+
+@app.get("/api/projects/{pid}/assets/{aid}/shots")
+def asset_shots(pid: str, aid: str):
+    p = storage.read(pid)
+    asset = next((a for a in p["assets"] if a["id"] == aid), None)
+    if not asset or "shot_detection" not in asset:
+        raise HTTPException(404, "Detección de planos no disponible")
+    return asset["shot_detection"]
+
+
 app.mount("/", StaticFiles(directory=STATIC, html=True), name="studio")
