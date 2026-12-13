@@ -47,6 +47,13 @@ export class AgntiaClient {
     const response = await this.#response(path, { method, ...(body !== undefined ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {}), signal });
     return await response.json() as T;
   }
+  async parentReadiness(signal?: AbortSignal): Promise<{ ready: true; authentication_configured: true; offline: true; ffmpeg: true; storage_writable: true }> {
+    if (!this.#token || this.#token.length < 32) throw new TypeError('Parent executor token required');
+    const report = await this.#json<Record<string, unknown>>('/api/parent/readiness', 'GET', undefined, signal);
+    const keys = ['ready', 'authentication_configured', 'offline', 'ffmpeg', 'storage_writable'] as const;
+    if (!report || keys.some(key => report[key] !== true)) throw new AgntiaError(503, 'Parent executor not ready');
+    return { ready: true, authentication_configured: true, offline: true, ffmpeg: true, storage_writable: true };
+  }
   status(): Promise<Status> { return this.#json('/api/status'); }
   listProjects(): Promise<Pick<Project, 'id' | 'name'>[]> { return this.#json('/api/projects'); }
   createProject(name: string): Promise<Project> { return this.#json('/api/projects', 'POST', { name }); }
