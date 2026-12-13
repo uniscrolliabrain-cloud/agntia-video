@@ -37,6 +37,7 @@ export interface Output { name: string; url: string; srt: string | null }
 export interface Job {
   id: string; project_id: string; kind: string; status: 'queued' | 'running' | 'done' | 'error';
   message: string; outputs: Output[]; revision?: number; mode?: 'preview' | 'export';
+  batch_status?: 'done'|'partial'|'error'; clip_count?: number; results?: CinematicBatchItem[]; clip_ids?: string[]; clip_id?: string; analysis_status?: string;
   reply?: string; beat_count?: number; bpm?: number | null;
 }
 export interface Status {
@@ -44,3 +45,16 @@ export interface Status {
   ffmpeg: boolean; inbox: string;
   audio: { voice_ai: boolean; voice_studio: boolean; beats: boolean; engine: string; local: boolean };
 }
+
+export type CinematicAxis = 'framing'|'angle'|'camera'|'composition'|'depth'|'focus'|'lighting'|'movement'|'temporal_rhythm'|'editing';
+export interface CinematicCard {
+ title:string; summary:string; axes:Record<CinematicAxis,string>; subjects:string[]; actions:string[]; setting:string; style:string; mood:string; palette:string[]; audio:string; artifacts:string[]; tags:string[]; suggested_uses:string[]; recreation_prompt:string; uncertainty:string[];
+}
+export interface CinematicSource { project_id:string; asset_id:string; name:string; sha256:string; start:number; end:number; detector:string }
+export interface CinematicClip { id:string; schema_version:number; extraction_version:string; media_sha256:string; media:{duration:number;has_video:boolean;has_audio:boolean}; sources:CinematicSource[]; analysis_status:'pending'|'done'; cinematography:CinematicCard|null }
+export interface CinematicSearch { query?:string; pid?:string; aid?:string; collection?:string; analyzed?:boolean; minimum?:number; maximum?:number; axes?:Partial<Record<CinematicAxis,string>>; tags?:string[]; offset?:number; limit?:number }
+export interface CinematicResults { total:number; offset:number; items:{score:number;clip:CinematicClip}[]; ranking:string }
+export interface CinematicBatch { asset_ids:string[]; detection?:{threshold?:number;min_shot_seconds?:number}; analyze?:boolean }
+export interface CinematicCollectionInput { name:string; description?:string; clip_ids?:string[] }
+export interface CinematicCollection { id:string; name:string; description:string; clip_ids:string[] }
+export interface CinematicBatchItem { asset_id:string; status:'done'|'partial'|'error'; clip_ids:string[]; errors:{stage:string;message:string;clip_id?:string}[] }
