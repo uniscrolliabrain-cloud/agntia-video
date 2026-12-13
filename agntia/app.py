@@ -586,4 +586,25 @@ def update_cinematic_collection(cid: str, data: cinematic_search.CollectionInput
     return cinematic_search.save_collection(data,cid)
 
 
+from . import cinematic_embeddings
+
+class EmbeddingIndexRequest(StrictModel):
+    clip_ids: list[str] = Field(default_factory=list, max_length=100)
+
+@app.post("/api/projects/{pid}/cinematic/index")
+def index_cinematic_cards(pid: str, data: EmbeddingIndexRequest):
+    storage.read(pid)
+    if not os.getenv("GEMINI_API_KEY"):
+        raise ValueError("Configura GEMINI_API_KEY para embeddings")
+    records = cinematic_extraction.list_clips(pid)
+    if data.clip_ids:
+        selected = set(data.clip_ids)
+        if not selected <= {r["id"] for r in records}:
+            raise HTTPException(404, "La selección contiene clips ajenos al proyecto")
+        records = [r for r in records if r["id"] in selected]
+    if len(records) > 100:
+        raise ValueError("Selecciona hasta 100 clips por trabajo de indexación")
+    return jobs.submit(pid, "cinematic_index", lambda progress: cinematic_embeddings.index_batch(records, progress))
+
+
 app.mount("/", StaticFiles(directory=STATIC, html=True), name="studio")
