@@ -82,6 +82,7 @@ export class AgntiaClient {
   }
 
   cinematicBatch(pid: string, options: CinematicBatch): Promise<Job> { return this.#json(`/api/projects/${id(pid)}/cinematic/batch`, 'POST', options); }
+  indexCinematic(pid:string, clipIds:string[] = []): Promise<Job> { return this.#json(`/api/projects/${id(pid)}/cinematic/index`, 'POST', {clip_ids:clipIds.map(id)}); }
   searchCinematic(options: CinematicSearch = {}): Promise<CinematicResults> { return this.#json('/api/cinematic/search', 'POST', options); }
   getCinematicClip(cid: string): Promise<CinematicClip> { return this.#json(`/api/cinematic/clips/${id(cid)}`); }
   analyzeCinematicClip(pid: string, cid: string, force = false): Promise<Job> { return this.#json(`/api/projects/${id(pid)}/cinematic/clips/${id(cid)}/analyze`, 'POST', { force }); }
