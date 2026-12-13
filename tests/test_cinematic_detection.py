@@ -23,3 +23,24 @@ class ShotDetectionTests(unittest.TestCase):
             result = shots.detect(path, shots.DetectionOptions())
             self.assertEqual(len(result["shots"]),2)
             self.assertAlmostEqual(result["shots"][1]["start"],2,delta=0.05)
+
+    def test_gradual_fade_candidate(self):
+        samples = [(i/10, 0.06+i*0.08) for i in range(11)]
+        found = shots.gradual_candidates(samples)
+        self.assertEqual(len(found), 1)
+        self.assertAlmostEqual(found[0]["time"],0.5)
+        self.assertTrue(found[0]["review_required"])
+
+    def test_no_fade_on_flat_or_abrupt_signal(self):
+        self.assertEqual(shots.gradual_candidates([(i/10,0.5) for i in range(20)]),[])
+        self.assertEqual(shots.gradual_candidates([(0,0.1),(0.1,0.9),(0.2,0.9)]),[])
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "FFmpeg required")
+    def test_real_fade(self):
+        with tempfile.TemporaryDirectory() as d:
+            path=Path(d)/"fade.mp4"
+            media.run(["ffmpeg","-v","error","-y","-f","lavfi","-i","color=white:s=320x240:r=25:d=3",
+                "-vf","fade=t=in:st=0:d=1","-c:v","libx264",str(path)])
+            result=shots.detect(path,shots.DetectionOptions())
+            self.assertTrue(result["transitions"])
+            self.assertTrue(all(t["review_required"] for t in result["transitions"]))
