@@ -526,4 +526,37 @@ def edit_cinematic_card(cid: str, data: cinematic_analysis.Card):
     return cinematic_analysis.edit(cid, data)
 
 
+from . import cinematic_search, cinematic_pipeline
+
+@app.post("/api/projects/{pid}/cinematic/batch")
+def cinematic_batch(pid: str, data: cinematic_pipeline.Batch):
+    cinematic_pipeline.validate(pid, data)
+    return jobs.submit(pid, "cinematic_batch", lambda progress: cinematic_pipeline.run(pid,data,progress))
+
+
+@app.post("/api/cinematic/search")
+def search_cinematic_library(data: cinematic_search.Search):
+    return cinematic_search.search(data)
+
+
+@app.get("/api/cinematic/collections")
+def cinematic_collections():
+    return cinematic_search.list_collections()
+
+
+@app.post("/api/cinematic/collections")
+def create_cinematic_collection(data: cinematic_search.CollectionInput):
+    return cinematic_search.save_collection(data)
+
+
+@app.get("/api/cinematic/collections/{cid}")
+def cinematic_collection(cid: str):
+    return cinematic_search.read_collection(cid)
+
+
+@app.put("/api/cinematic/collections/{cid}")
+def update_cinematic_collection(cid: str, data: cinematic_search.CollectionInput):
+    return cinematic_search.save_collection(data,cid)
+
+
 app.mount("/", StaticFiles(directory=STATIC, html=True), name="studio")
