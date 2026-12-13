@@ -1,4 +1,4 @@
-import type { Asset, AssetRole, Job, Plan, Project, ProjectPatch, Status } from './types.js';
+import type { Asset, AssetRole, CinematicBatch, CinematicCard, CinematicClip, CinematicCollection, CinematicCollectionInput, CinematicSearch, CinematicResults, Job, Plan, Project, ProjectPatch, Status } from './types.js';
 export type * from './types.js';
 
 export class AgntiaError extends Error {
@@ -80,6 +80,16 @@ export class AgntiaClient {
     }
     return this.#response(path, { headers: range ? { Range: range } : undefined });
   }
+
+  cinematicBatch(pid: string, options: CinematicBatch): Promise<Job> { return this.#json(`/api/projects/${id(pid)}/cinematic/batch`, 'POST', options); }
+  searchCinematic(options: CinematicSearch = {}): Promise<CinematicResults> { return this.#json('/api/cinematic/search', 'POST', options); }
+  getCinematicClip(cid: string): Promise<CinematicClip> { return this.#json(`/api/cinematic/clips/${id(cid)}`); }
+  analyzeCinematicClip(pid: string, cid: string, force = false): Promise<Job> { return this.#json(`/api/projects/${id(pid)}/cinematic/clips/${id(cid)}/analyze`, 'POST', { force }); }
+  editCinematicCard(cid: string, card: CinematicCard): Promise<CinematicClip> { return this.#json(`/api/cinematic/clips/${id(cid)}/card`, 'PUT', card); }
+  cinematicCollections(): Promise<CinematicCollection[]> { return this.#json('/api/cinematic/collections'); }
+  saveCinematicCollection(data: CinematicCollectionInput, cid?: string): Promise<CinematicCollection> { return this.#json('/api/cinematic/collections'+(cid?'/'+id(cid):''), cid?'PUT':'POST',data); }
+  downloadCinematicClip(cid: string, range?: string): Promise<Response> { return this.#response(`/api/cinematic/clips/${id(cid)}/media`, {headers:range?{Range:range}:undefined}); }
+  downloadCinematicThumbnail(cid: string): Promise<Response> { return this.#response(`/api/cinematic/clips/${id(cid)}/thumbnail`); }
   async waitForJob(pid: string, jid: string, options: WaitOptions = {}): Promise<Job> {
     const signal = AbortSignal.any([AbortSignal.timeout(options.timeoutMs ?? 600000), ...(options.signal ? [options.signal] : [])]);
     const interval = Math.max(100, options.intervalMs ?? 1000);
