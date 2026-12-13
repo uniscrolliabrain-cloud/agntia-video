@@ -88,6 +88,10 @@ export function createAgntiaTools(client: AgntiaClient, options: AgentOptions = 
   add('agntia_jobs', 'List recent background jobs for a project.', object({ project_id: identifier }), a => client.listJobs(a.project_id as string));
   add('agntia_job', 'Read one job, including completion/error and media URLs. A stopped polling loop does not cancel a render.', object({ project_id: identifier, job_id: identifier }), a => client.getJob(a.project_id as string, a.job_id as string));
   add('agntia_plan', 'Get the editable briefing/settings/plan as JSON.', object({ project_id: identifier }), a => client.getPlan(a.project_id as string));
+  // Explicit opt-in via allow list to preserve the existing default tool catalog.
+  if (options.allow?.includes('agntia_cinematic_batch')) add('agntia_cinematic_batch','Segment uploaded videos and extract clips. AI analysis sends proxies and may cost money; enable only with operator authorization. Poll job and inspect batch_status.',object({project_id:identifier,asset_ids:{type:'array',items:identifier,maxItems:100},analyze:{type:'boolean'}},['project_id','asset_ids']),a=>client.cinematicBatch(a.project_id as string,{asset_ids:a.asset_ids as string[],analyze:a.analyze===true}));
+  if (options.allow?.includes('agntia_cinematic_search')) add('agntia_cinematic_search','Search cinematic library by text. Local lexical ranking, no paid calls.',object({query:{type:'string',maxLength:1000},project_id:identifier,limit:{type:'integer',minimum:1,maximum:200}},['query']),a=>client.searchCinematic({query:a.query as string,pid:a.project_id as string|undefined,limit:a.limit as number|undefined}));
+  if (options.allow?.includes('agntia_cinematic_clip')) add('agntia_cinematic_clip','Read cinematic clip metadata and provenance.',object({clip_id:identifier}),a=>client.getCinematicClip(a.clip_id as string));
   return {
     definitions,
     /** OpenAI-compatible definitions; pair with execute in your existing agent loop. */
