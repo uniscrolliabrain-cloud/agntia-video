@@ -25,4 +25,6 @@ Priorizar publicidad y cine comercial de gran calidad. No promover ninguna entra
 
 - [CP-017-LOCATION-MATCH-REVEAL](CP-017-LOCATION-MATCH-REVEAL.md) — DOCUMENTADO_PARCIAL
 
-Balance: 4 candidatos, 13 fichas parciales, 0 secuencias validadas. Priorizar inspección de cortes y reproducción sobre ampliar volumen.
+- [CP-018-MOVING-MATCH-CUT](CP-018-MOVING-MATCH-CUT.md) — DOCUMENTADO_PARCIAL
+
+Balance: 4 candidatos, 14 fichas parciales, 0 secuencias validadas. Priorizar inspección de cortes y reproducción sobre ampliar volumen.
