@@ -23,4 +23,6 @@ Priorizar publicidad y cine comercial de gran calidad. No promover ninguna entra
 - [CP-015-COMEDY-REVEAL](CP-015-COMEDY-REVEAL.md) — DOCUMENTADO_PARCIAL
 - [CP-016-PRESENTER-REVEAL](CP-016-PRESENTER-REVEAL.md) — DOCUMENTADO_PARCIAL
 
-Balance: 4 candidatos, 12 fichas parciales, 0 secuencias validadas. Priorizar inspección de cortes y reproducción sobre ampliar volumen.
+- [CP-017-LOCATION-MATCH-REVEAL](CP-017-LOCATION-MATCH-REVEAL.md) — DOCUMENTADO_PARCIAL
+
+Balance: 4 candidatos, 13 fichas parciales, 0 secuencias validadas. Priorizar inspección de cortes y reproducción sobre ampliar volumen.
