@@ -37,4 +37,6 @@ Priorizar publicidad y cine comercial de gran calidad. No promover ninguna entra
 
 - [CP-023-STREET-TO-INTERIOR](CP-023-STREET-TO-INTERIOR.md) — DOCUMENTADO_PARCIAL
 
-Balance: 5 candidatos, 18 fichas parciales, 0 secuencias validadas. Priorizar inspección de cortes y reproducción sobre ampliar volumen.
+- [CP-024-DUSK-CLOSE](CP-024-DUSK-CLOSE.md) — DOCUMENTADO_PARCIAL
+
+Balance: 5 candidatos, 19 fichas parciales, 0 secuencias validadas. Priorizar inspección de cortes y reproducción sobre ampliar volumen.
