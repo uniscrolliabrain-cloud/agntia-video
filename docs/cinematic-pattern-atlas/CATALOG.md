@@ -7,3 +7,20 @@ Las referencias de conversación son candidatos, no fichas certificadas. No se h
 - CP-004 The French Connection, análisis de William Friedkin: https://www.dga.org/craft/dgaq/issues/0603-fall-2006/feature-anatomy-of-a-chase — CANDIDATO; comprobar datos técnicos y orden contra fuente y versión del montaje.
 
 Priorizar publicidad y cine comercial de gran calidad. No promover ninguna entrada sin evidencia suficiente. No reutilizar imágenes originales sin licencia.
+
+## Fichas técnicas parciales
+
+- [CP-005-RAYOVAC](CP-005-RAYOVAC.md) — DOCUMENTADO_PARCIAL
+- [CP-006-ONE-ROOM-TWO-LOOKS](CP-006-ONE-ROOM-TWO-LOOKS.md) — DOCUMENTADO_PARCIAL
+- [CP-007-APPLE-STROLL](CP-007-APPLE-STROLL.md) — DOCUMENTADO_PARCIAL
+- [CP-008-LIGHTING-TRANSITIONS](CP-008-LIGHTING-TRANSITIONS.md) — DOCUMENTADO_PARCIAL
+- [CP-009-FOOD-PRODUCT](CP-009-FOOD-PRODUCT.md) — DOCUMENTADO_PARCIAL
+- [CP-010-SPORTS-PRODUCT](CP-010-SPORTS-PRODUCT.md) — DOCUMENTADO_PARCIAL
+- [CP-011-DIGITAL-PRODUCT-CONTINUITY](CP-011-DIGITAL-PRODUCT-CONTINUITY.md) — DOCUMENTADO_PARCIAL
+- [CP-012-AUTOMOTIVE-REVEAL](CP-012-AUTOMOTIVE-REVEAL.md) — DOCUMENTADO_PARCIAL
+- [CP-013-HOME-REVEAL](CP-013-HOME-REVEAL.md) — DOCUMENTADO_PARCIAL
+- [CP-014-WARDROBE-WIPE](CP-014-WARDROBE-WIPE.md) — DOCUMENTADO_PARCIAL
+- [CP-015-COMEDY-REVEAL](CP-015-COMEDY-REVEAL.md) — DOCUMENTADO_PARCIAL
+- [CP-016-PRESENTER-REVEAL](CP-016-PRESENTER-REVEAL.md) — DOCUMENTADO_PARCIAL
+
+Balance: 4 candidatos, 12 fichas parciales, 0 secuencias validadas. Priorizar inspección de cortes y reproducción sobre ampliar volumen.
