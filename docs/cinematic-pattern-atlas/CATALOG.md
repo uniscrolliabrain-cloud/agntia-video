@@ -39,4 +39,6 @@ Priorizar publicidad y cine comercial de gran calidad. No promover ninguna entra
 
 - [CP-024-DUSK-CLOSE](CP-024-DUSK-CLOSE.md) — DOCUMENTADO_PARCIAL
 
-Balance: 5 candidatos, 19 fichas parciales, 0 secuencias validadas. Priorizar inspección de cortes y reproducción sobre ampliar volumen.
+- [CP-025-SPOKESPERSON-JCUT](CP-025-SPOKESPERSON-JCUT.md) — DOCUMENTADO_PARCIAL
+
+Balance: 5 candidatos, 20 fichas parciales, 0 secuencias validadas. Priorizar inspección de cortes y reproducción sobre ampliar volumen.
