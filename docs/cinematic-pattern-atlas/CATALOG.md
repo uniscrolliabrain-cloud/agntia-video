@@ -35,4 +35,6 @@ Priorizar publicidad y cine comercial de gran calidad. No promover ninguna entra
 
 - [CP-022-SUPER-HUMAN](CP-022-SUPER-HUMAN.md) — DOCUMENTADO_PARCIAL
 
-Balance: 5 candidatos, 17 fichas parciales, 0 secuencias validadas. Priorizar inspección de cortes y reproducción sobre ampliar volumen.
+- [CP-023-STREET-TO-INTERIOR](CP-023-STREET-TO-INTERIOR.md) — DOCUMENTADO_PARCIAL
+
+Balance: 5 candidatos, 18 fichas parciales, 0 secuencias validadas. Priorizar inspección de cortes y reproducción sobre ampliar volumen.
