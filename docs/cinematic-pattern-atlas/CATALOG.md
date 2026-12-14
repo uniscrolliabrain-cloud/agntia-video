@@ -31,4 +31,6 @@ Priorizar publicidad y cine comercial de gran calidad. No promover ninguna entra
 
 - [CP-020-APPLE-WELCOME-HOME](CP-020-APPLE-WELCOME-HOME.md) — CANDIDATO
 
-Balance: 5 candidatos, 15 fichas parciales, 0 secuencias validadas. Priorizar inspección de cortes y reproducción sobre ampliar volumen.
+- [CP-021-DIALOGUE-REVEAL](CP-021-DIALOGUE-REVEAL.md) — DOCUMENTADO_PARCIAL
+
+Balance: 5 candidatos, 16 fichas parciales, 0 secuencias validadas. Priorizar inspección de cortes y reproducción sobre ampliar volumen.
