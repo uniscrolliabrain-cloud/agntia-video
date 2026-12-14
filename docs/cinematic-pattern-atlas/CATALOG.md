@@ -33,4 +33,6 @@ Priorizar publicidad y cine comercial de gran calidad. No promover ninguna entra
 
 - [CP-021-DIALOGUE-REVEAL](CP-021-DIALOGUE-REVEAL.md) — DOCUMENTADO_PARCIAL
 
-Balance: 5 candidatos, 16 fichas parciales, 0 secuencias validadas. Priorizar inspección de cortes y reproducción sobre ampliar volumen.
+- [CP-022-SUPER-HUMAN](CP-022-SUPER-HUMAN.md) — DOCUMENTADO_PARCIAL
+
+Balance: 5 candidatos, 17 fichas parciales, 0 secuencias validadas. Priorizar inspección de cortes y reproducción sobre ampliar volumen.
