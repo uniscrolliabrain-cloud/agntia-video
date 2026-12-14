@@ -29,4 +29,6 @@ Priorizar publicidad y cine comercial de gran calidad. No promover ninguna entra
 
 - [CP-019-NIKE-SPLIT-SCREEN](CP-019-NIKE-SPLIT-SCREEN.md) — DOCUMENTADO_PARCIAL
 
-Balance: 4 candidatos, 15 fichas parciales, 0 secuencias validadas. Priorizar inspección de cortes y reproducción sobre ampliar volumen.
+- [CP-020-APPLE-WELCOME-HOME](CP-020-APPLE-WELCOME-HOME.md) — CANDIDATO
+
+Balance: 5 candidatos, 15 fichas parciales, 0 secuencias validadas. Priorizar inspección de cortes y reproducción sobre ampliar volumen.
