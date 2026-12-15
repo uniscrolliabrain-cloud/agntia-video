@@ -129,3 +129,24 @@ test('parent readiness is authenticated and fails closed on malformed or partial
   await assert.rejects(make(async () => json({}, 401)).parentReadiness(), error => error.status === 401);
   await assert.rejects(make(async () => { throw Error('unexpected dispatch'); }, '').parentReadiness(), TypeError);
 });
+
+test('governed preview forwards revision and operation; cancel targets the same job', async () => {
+  const calls = [];
+  const client = clientWith(async (url, init) => { calls.push({url,init}); return json({id:jid,project_id:pid,status:'queued',revision:4,mode:'preview',outputs:[]}); });
+  await client.render(pid,'preview',{revision:4,operationId:jid});
+  assert.deepEqual(JSON.parse(calls[0].init.body),{mode:'preview',revision:4,operation_id:jid});
+  await client.cancelJob(pid,jid);
+  assert.equal(calls[1].url,`https://video.example/api/projects/${pid}/jobs/${jid}/cancel`);
+  assert.equal(calls[1].init.method,'POST');
+  assert.throws(()=>client.render(pid,'preview',{revision:-1}));
+  assert.throws(()=>client.render(pid,'preview',{operationId:'bad'}));
+  const ac=new AbortController(); ac.abort();
+  assert.throws(()=>client.render(pid,'preview',{revision:4,operationId:jid,signal:ac.signal}));
+  assert.equal(calls.length,2);
+});
+test('unknown and cancelled jobs never become successful polling results', async () => {
+  for (const status of ['unknown','cancelled']) {
+    const client = clientWith(async()=>json({id:jid,project_id:pid,status,message:status,outputs:[]}));
+    await assert.rejects(client.waitForJob(pid,jid),AgntiaError);
+  }
+});
