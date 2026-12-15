@@ -76,12 +76,15 @@ export class AgntiaClient {
     return this.#json(`/api/projects/${id(pid)}/snap-beats`, 'POST', { revision, tolerance, minimum });
   }
   undoBeats(pid: string, revision: number): Promise<Project> { return this.#json(`/api/projects/${id(pid)}/undo-beats`, 'POST', { revision }); }
-  render(pid: string, mode: 'preview' | 'export' = 'preview', options: { revision?: number; signal?: AbortSignal } = {}): Promise<Job> {
+  render(pid: string, mode: 'preview' | 'export' = 'preview', options: { revision?: number; operationId?: string; signal?: AbortSignal } = {}): Promise<Job> {
     if (options.revision !== undefined && (!Number.isSafeInteger(options.revision) || options.revision < 0)) throw new TypeError('Invalid project revision');
-    return this.#json(`/api/projects/${id(pid)}/render`, 'POST', { mode, ...(options.revision !== undefined ? { revision: options.revision } : {}) }, options.signal);
+    if (options.operationId !== undefined) id(options.operationId);
+    options.signal?.throwIfAborted();
+    return this.#json(`/api/projects/${id(pid)}/render`, 'POST', { mode, ...(options.revision !== undefined ? { revision: options.revision } : {}), ...(options.operationId !== undefined ? { operation_id: options.operationId } : {}) }, options.signal);
   }
   listJobs(pid: string): Promise<Job[]> { return this.#json(`/api/projects/${id(pid)}/jobs`); }
   getJob(pid: string, jid: string, signal?: AbortSignal): Promise<Job> { return this.#json(`/api/projects/${id(pid)}/jobs/${id(jid)}`, 'GET', undefined, signal); }
+  cancelJob(pid: string, jid: string, signal?: AbortSignal): Promise<Job> { return this.#json(`/api/projects/${id(pid)}/jobs/${id(jid)}/cancel`, 'POST', undefined, signal); }
   getPlan(pid: string): Promise<{ name: string; briefing: string; settings: Project['settings']; plan: Plan }> { return this.#json(`/api/projects/${id(pid)}/download-plan`); }
   /** Paths are restricted before adding the token. No arbitrary URL download/SSRF tool. */
   download(path: string, range?: string): Promise<Response> {
@@ -96,7 +99,7 @@ export class AgntiaClient {
     while (true) {
       signal.throwIfAborted();
       const job = await this.getJob(pid, jid, signal); options.onProgress?.(job);
-      if (job.status === 'error') throw new AgntiaError(422, job.message);
+      if (job.status === 'error' || job.status === 'cancelled' || job.status === 'unknown') throw new AgntiaError(422, job.message);
       if (job.status === 'done') return job;
       await new Promise<void>((resolve, reject) => {
         const abort = () => { clearTimeout(timer); reject(signal.reason); };
