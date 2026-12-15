@@ -370,11 +370,15 @@ def chat(pid: str, data: ChatMessage):
 
 class RenderRequest(StrictModel):
     mode: Literal["preview", "export"] = "preview"
+    revision: int | None = Field(default=None, ge=0)
 
 
 @app.post("/api/projects/{pid}/render")
 def render(pid: str, data: RenderRequest):
-    p = copy.deepcopy(storage.read(pid))
+    with storage.LOCK:
+        p = copy.deepcopy(storage.read(pid))
+        if data.revision is not None and data.revision != p["revision"]:
+            raise HTTPException(409, "El proyecto ha cambiado antes de renderizar")
     plan = validate_plan(Plan.model_validate(p["plan"]), p["assets"])
     if not plan.segments:
         raise ValueError("Añade cortes al montaje antes de previsualizar")
@@ -397,7 +401,7 @@ def render(pid: str, data: RenderRequest):
             media.render(p, variant, target, vertical=vertical, preview=data.mode == "preview", cues=cues, timeline_start=timeline_start)
             outputs.append({"name": label, "url": f"/api/projects/{pid}/renders/{group}/{target.name}", "srt": f"/api/projects/{pid}/renders/{group}/{label}.srt" if cues else None})
         return {"outputs": outputs, "revision": p["revision"], "mode": data.mode}
-    return jobs.submit(pid, data.mode, work)
+    return jobs.submit(pid, data.mode, work, binding={"revision": p["revision"], "mode": data.mode})
 
 
 @app.get("/api/projects/{pid}/jobs")
