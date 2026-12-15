@@ -35,7 +35,7 @@ export interface ProjectPatch {
 }
 export interface Output { name: string; url: string; srt: string | null }
 export interface Job {
-  id: string; project_id: string; kind: string; status: 'queued' | 'running' | 'done' | 'error';
+  id: string; project_id: string; kind: string; status: 'queued' | 'running' | 'done' | 'error' | 'cancelled' | 'unknown';
   message: string; outputs: Output[]; revision?: number; mode?: 'preview' | 'export';
   reply?: string; beat_count?: number; bpm?: number | null;
 }
