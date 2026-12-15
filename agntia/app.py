@@ -371,23 +371,34 @@ def chat(pid: str, data: ChatMessage):
 class RenderRequest(StrictModel):
     mode: Literal["preview", "export"] = "preview"
     revision: int | None = Field(default=None, ge=0)
+    operation_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
 
 
 @app.post("/api/projects/{pid}/render")
 def render(pid: str, data: RenderRequest):
+    governed = os.getenv("AGNTIA_PARENT_EXECUTOR") == "1"
+    if governed:
+        if not parent_readiness.check(storage.DATA)["ready"]:
+            raise HTTPException(503, "Ejecutor no disponible")
+        if data.mode != "preview" or data.revision is None or data.operation_id is None:
+            raise HTTPException(400, "Previsualización gobernada requiere revisión y operación")
     with storage.LOCK:
         p = copy.deepcopy(storage.read(pid))
         if data.revision is not None and data.revision != p["revision"]:
             raise HTTPException(409, "El proyecto ha cambiado antes de renderizar")
+    if governed and p["settings"]["subtitles"] != "off":
+        raise HTTPException(400, "El perfil offline exige subtítulos desactivados")
     plan = validate_plan(Plan.model_validate(p["plan"]), p["assets"])
     if not plan.segments:
         raise ValueError("Añade cortes al montaje antes de previsualizar")
-    def work(progress):
+    def work(progress, cancellation):
         group = uuid.uuid4().hex
         directory = storage.project_dir(pid) / "renders" / group
         outputs = []
         variants = [("podcast", plan, False, 0)] + [(f"clip-{n:02d}", slice_plan(plan, c.start, c.end), True, c.start) for n, c in enumerate(plan.clips, 1)]
         for label, variant, vertical, timeline_start in variants:
+            if cancellation.is_set():
+                raise jobs.Cancelled()
             progress(f"{'Previsualizando' if data.mode == 'preview' else 'Exportando'} {label}")
             cues = None
             language = p["settings"]["subtitles"]
@@ -398,10 +409,10 @@ def render(pid: str, data: RenderRequest):
                 if cues and language != "original":
                     cues = providers.translate(cues, language)
             target = directory / f"{label}.mp4"
-            media.render(p, variant, target, vertical=vertical, preview=data.mode == "preview", cues=cues, timeline_start=timeline_start)
+            media.render(p, variant, target, vertical=vertical, preview=data.mode == "preview", cues=cues, timeline_start=timeline_start, cancellation=cancellation)
             outputs.append({"name": label, "url": f"/api/projects/{pid}/renders/{group}/{target.name}", "srt": f"/api/projects/{pid}/renders/{group}/{label}.srt" if cues else None})
         return {"outputs": outputs, "revision": p["revision"], "mode": data.mode}
-    return jobs.submit(pid, data.mode, work, binding={"revision": p["revision"], "mode": data.mode})
+    return jobs.submit(pid, data.mode, work, binding={"revision": p["revision"], "mode": data.mode}, cancellable=True, operation_id=data.operation_id)
 
 
 @app.get("/api/projects/{pid}/jobs")
@@ -414,6 +425,12 @@ def project_jobs(pid: str):
 def project_job(pid: str, jid: str):
     storage.read(pid)
     return jobs.get_job(pid, jid)
+
+
+@app.post("/api/projects/{pid}/jobs/{jid}/cancel")
+def cancel_job(pid: str, jid: str):
+    storage.read(pid)
+    return jobs.cancel(pid, jid)
 
 
 @app.get("/api/projects/{pid}/renders/{group}/{filename}")
