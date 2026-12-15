@@ -1,0 +1,30 @@
+# Dedicated single-tenant executor. Use a distinct Compose project per tenant.
+# Bind only to loopback; a trusted server-side bridge must authorize every call.
+services:
+  video:
+    build: .
+    ports:
+      - "127.0.0.1:${AGNTIA_VIDEO_PORT:?set a unique local port}:8000"
+    environment:
+      AGNTIA_ACCESS_TOKEN: "${AGNTIA_ACCESS_TOKEN:?set a dedicated secret}"
+      AGNTIA_DATA_DIR: /app/data
+      AGNTIA_INBOX_DIR: /app/inbox
+      DEEPSEEK_API_KEY: ""
+      GEMINI_API_KEY: ""
+      ELEVENLABS_API_KEY: ""
+      ANAM_API_KEY: ""
+    volumes:
+      - video-data:/app/data
+    networks:
+      - isolated
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os, urllib.request; r=urllib.request.Request('http://127.0.0.1:8000/api/parent/readiness',headers={'Authorization':'Bearer '+os.environ['AGNTIA_ACCESS_TOKEN']}); urllib.request.urlopen(r,timeout=5).close()"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    restart: unless-stopped
+networks:
+  isolated:
+    internal: true
+volumes:
+  video-data:

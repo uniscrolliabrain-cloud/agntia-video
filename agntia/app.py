@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import Field
 
-from . import audio, jobs, media, providers, storage
+from . import audio, jobs, media, providers, storage, parent_readiness
 from .models import Plan, Settings, StrictModel, slice_plan, validate_plan, validate_settings
 
 app = FastAPI(title="Agntia-video", version="0.4.0")
@@ -68,6 +68,12 @@ def login(data: Login, request: Request):
 @app.get("/api/status")
 def status():
     return {"providers": providers.available(), "ffmpeg": bool(shutil.which("ffmpeg") and shutil.which("ffprobe")), "audio": audio.capabilities(), "inbox": str(storage.INBOX)}
+
+
+@app.get("/api/parent/readiness")
+def parent_executor_readiness():
+    report = parent_readiness.check(storage.DATA)
+    return JSONResponse(report, status_code=200 if report["ready"] else 503)
 
 
 @app.get("/api/openapi.json", include_in_schema=False)
