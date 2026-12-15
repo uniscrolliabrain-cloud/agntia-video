@@ -44,15 +44,15 @@ def submit(pid: str, kind: str, function, *, binding=None, cancellable=False, op
         if binding is not None:
             job.update(binding)
         update(job)
-        JOBS[job["id"]] = job
+        JOBS[(pid, job["id"])] = job
         cancellation = threading.Event()
         if cancellable:
-            CANCELLATIONS[job["id"]] = cancellation
+            CANCELLATIONS[(pid, job["id"])] = cancellation
 
     def work():
         with LOCK:
             if cancellation.is_set():
-                CANCELLATIONS.pop(job["id"], None)
+                CANCELLATIONS.pop((pid, job["id"]), None)
                 return
             update(job, status="running", message="Preparando")
         try:
@@ -68,7 +68,7 @@ def submit(pid: str, kind: str, function, *, binding=None, cancellable=False, op
             update(job, status="error", message="Error de renderizado" if cancellable else str(exc)[:2000])
         finally:
             with LOCK:
-                CANCELLATIONS.pop(job["id"], None)
+                CANCELLATIONS.pop((pid, job["id"]), None)
     EXECUTOR.submit(work)
     with LOCK:
         return copy.deepcopy(job)
@@ -77,8 +77,8 @@ def submit(pid: str, kind: str, function, *, binding=None, cancellable=False, op
 def cancel(pid: str, jid: str):
     with LOCK:
         job = get_job(pid, jid)
-        live = JOBS.get(jid)
-        signal = CANCELLATIONS.get(jid)
+        live = JOBS.get((pid, jid))
+        signal = CANCELLATIONS.get((pid, jid))
         if live is None or live["project_id"] != pid or signal is None:
             return job
         if live["status"] in ("queued", "running"):
@@ -96,7 +96,7 @@ def list_jobs(pid: str):
         values = []
         for path in sorted(directory.glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True)[:50]:
             job = json.loads(path.read_text(encoding="utf-8"))
-            if job["id"] not in JOBS and job["status"] in ("queued", "running"):
+            if (pid, job["id"]) not in JOBS and job["status"] in ("queued", "running"):
                 job.update(status="unknown", message="Interrumpido al reiniciar; resultado no verificado")
             values.append(job)
         return values
@@ -107,6 +107,6 @@ def get_job(pid: str, jid: str):
     with LOCK:
         path = storage.project_dir(pid) / "jobs" / f"{jid}.json"
         job = json.loads(path.read_text(encoding="utf-8"))
-        if job["id"] not in JOBS and job["status"] in ("queued", "running"):
+        if (pid, job["id"]) not in JOBS and job["status"] in ("queued", "running"):
             job.update(status="unknown", message="Interrumpido al reiniciar; resultado no verificado")
         return job
