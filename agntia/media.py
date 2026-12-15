@@ -1,6 +1,7 @@
 import json
 import subprocess
 import tempfile
+import time
 from pathlib import Path
 
 from .models import Plan, Settings, validate_settings
@@ -9,9 +10,36 @@ from .storage import asset_path
 EXTENSIONS = {".mp4", ".mov", ".mkv", ".webm", ".avi", ".mp3", ".wav", ".m4a", ".aac", ".flac", ".ogg"}
 
 
-def run(args: list[str], timeout: int = 7200, cwd=None):
+def run(args: list[str], timeout: int = 7200, cwd=None, cancellation=None):
     try:
-        return subprocess.run(args, capture_output=True, text=True, check=True, timeout=timeout, cwd=cwd)
+        if cancellation is None:
+            return subprocess.run(args, capture_output=True, text=True, check=True, timeout=timeout, cwd=cwd)
+        from .jobs import Cancelled
+        if cancellation.is_set():
+            raise Cancelled()
+        with subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=cwd) as process:
+            deadline = time.monotonic() + timeout
+            try:
+                while True:
+                    if cancellation.is_set():
+                        raise Cancelled()
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise subprocess.TimeoutExpired(args, timeout)
+                    try:
+                        stdout, stderr = process.communicate(timeout=min(0.2, remaining))
+                        break
+                    except subprocess.TimeoutExpired:
+                        continue
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                    process.communicate()
+            if cancellation.is_set():
+                raise Cancelled()
+            if process.returncode:
+                raise subprocess.CalledProcessError(process.returncode, args, stdout, stderr)
+            return subprocess.CompletedProcess(args, process.returncode, stdout, stderr)
     except FileNotFoundError:
         raise ValueError("Instala FFmpeg y ffprobe y añádelos al PATH") from None
     except subprocess.TimeoutExpired:
@@ -21,8 +49,8 @@ def run(args: list[str], timeout: int = 7200, cwd=None):
         raise ValueError("FFmpeg/ffprobe: " + exc.stderr[-1800:]) from None
 
 
-def probe(path: Path) -> dict:
-    result = json.loads(run(["ffprobe", "-v", "error", "-show_format", "-show_streams", "-of", "json", str(path)], timeout=60).stdout)
+def probe(path: Path, cancellation=None) -> dict:
+    result = json.loads(run(["ffprobe", "-v", "error", "-show_format", "-show_streams", "-of", "json", str(path)], timeout=60, cancellation=cancellation).stdout)
     streams = result.get("streams", [])
     duration = float(result.get("format", {}).get("duration", 0))
     if not 0 < duration < 86400:
@@ -40,7 +68,7 @@ def resize(width: int, height: int, fit: str) -> str:
     return f"scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color=0x10121a,setsar=1,fps=25"
 
 
-def render(project: dict, plan: Plan, target: Path, vertical=False, preview=True, cues=None, timeline_start=0.0):
+def render(project: dict, plan: Plan, target: Path, vertical=False, preview=True, cues=None, timeline_start=0.0, cancellation=None):
     from . import audio as audio_effects
     if not plan.segments:
         raise ValueError("Añade al menos un corte al montaje")
@@ -71,22 +99,22 @@ def render(project: dict, plan: Plan, target: Path, vertical=False, preview=True
             args += ["-t", str(duration), "-map", "0:v:0", "-map", "1:a:0", "-vf", resize(width, height, project["settings"]["fit"]),
                      "-af", "aresample=48000", "-c:v", "libx264", "-preset", "ultrafast" if preview else "fast", "-crf", "27" if preview else "21",
                      "-threads", "2", "-filter_threads", "1", "-pix_fmt", "yuv420p", "-c:a", "aac", "-ac", "2", "-ar", "48000", str(output)]
-            run(args)
+            run(args, cancellation=cancellation)
             pieces.append(f"file '{output.name}'")
         (work / "concat.txt").write_text("\n".join(pieces), encoding="utf-8")
-        run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", "concat.txt", "-c", "copy", "joined.mp4"], cwd=work)
+        run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", "concat.txt", "-c", "copy", "joined.mp4"], cwd=work, cancellation=cancellation)
         # Enhance the dialogue before mixing so music never enters the denoiser.
         source = "joined.mp4"
         if settings.voice_enhancement != "off":
             voice = audio_effects.voice_filter(settings, work)
-            run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-i", source, "-map", "0:v:0", "-map", "0:a:0", "-c:v", "copy", "-af", voice, "-c:a", "aac", "voice.mp4"], cwd=work)
+            run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-i", source, "-map", "0:v:0", "-map", "0:a:0", "-c:v", "copy", "-af", voice, "-c:a", "aac", "voice.mp4"], cwd=work, cancellation=cancellation)
             source = "voice.mp4"
         args = ["ffmpeg", "-nostdin", "-v", "error", "-y", "-i", source]
         if music:
             # Decode once to PCM: MP3 container padding must not shift loop/beat timing.
             music_path = work / "music.wav"
-            run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-i", str(asset_path(project["id"], music)), "-vn", "-ac", "2", "-ar", "48000", "-c:a", "pcm_s16le", str(music_path)])
-            music = {**music, "duration": probe(music_path)["duration"]}
+            run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-i", str(asset_path(project["id"], music)), "-vn", "-ac", "2", "-ar", "48000", "-c:a", "pcm_s16le", str(music_path)], cancellation=cancellation)
+            music = {**music, "duration": probe(music_path, cancellation=cancellation)["duration"]}
             if settings.music.loop:
                 args += ["-stream_loop", "-1"]
             args += ["-i", "music.wav"]
@@ -97,7 +125,7 @@ def render(project: dict, plan: Plan, target: Path, vertical=False, preview=True
         else:
             args += ["-c:v", "copy"]
         args += ["-c:a", "aac", "-movflags", "+faststart", str(target.resolve())]
-        run(args, cwd=work)
+        run(args, cwd=work, cancellation=cancellation)
     if cues:
         target.with_suffix(".srt").write_text(srt(cues), encoding="utf-8")
 
