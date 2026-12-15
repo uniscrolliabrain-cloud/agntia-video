@@ -7,6 +7,7 @@ services:
       - "127.0.0.1:${AGNTIA_VIDEO_PORT:?set a unique local port}:8000"
     environment:
       AGNTIA_ACCESS_TOKEN: "${AGNTIA_ACCESS_TOKEN:?set a dedicated secret}"
+      AGNTIA_PARENT_EXECUTOR: "1"
       AGNTIA_DATA_DIR: /app/data
       AGNTIA_INBOX_DIR: /app/inbox
       DEEPSEEK_API_KEY: ""
