@@ -22,12 +22,14 @@ def update(job, **values):
         temp.replace(target)
 
 
-def submit(pid: str, kind: str, function):
+def submit(pid: str, kind: str, function, *, binding=None):
     with LOCK:
         active = [j for j in JOBS.values() if j["status"] in ("queued", "running")]
         if len(active) >= 20:
             raise ValueError("Hay demasiados trabajos pendientes; espera a que terminen")
         job = {"id": uuid.uuid4().hex, "project_id": pid, "kind": kind, "status": "queued", "message": "En cola", "outputs": []}
+        if binding is not None:
+            job.update(binding)
         JOBS[job["id"]] = job
         update(job)
 
