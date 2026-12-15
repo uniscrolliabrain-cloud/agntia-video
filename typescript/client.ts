@@ -76,7 +76,10 @@ export class AgntiaClient {
     return this.#json(`/api/projects/${id(pid)}/snap-beats`, 'POST', { revision, tolerance, minimum });
   }
   undoBeats(pid: string, revision: number): Promise<Project> { return this.#json(`/api/projects/${id(pid)}/undo-beats`, 'POST', { revision }); }
-  render(pid: string, mode: 'preview' | 'export' = 'preview'): Promise<Job> { return this.#json(`/api/projects/${id(pid)}/render`, 'POST', { mode }); }
+  render(pid: string, mode: 'preview' | 'export' = 'preview', options: { revision?: number; signal?: AbortSignal } = {}): Promise<Job> {
+    if (options.revision !== undefined && (!Number.isSafeInteger(options.revision) || options.revision < 0)) throw new TypeError('Invalid project revision');
+    return this.#json(`/api/projects/${id(pid)}/render`, 'POST', { mode, ...(options.revision !== undefined ? { revision: options.revision } : {}) }, options.signal);
+  }
   listJobs(pid: string): Promise<Job[]> { return this.#json(`/api/projects/${id(pid)}/jobs`); }
   getJob(pid: string, jid: string, signal?: AbortSignal): Promise<Job> { return this.#json(`/api/projects/${id(pid)}/jobs/${id(jid)}`, 'GET', undefined, signal); }
   getPlan(pid: string): Promise<{ name: string; briefing: string; settings: Project['settings']; plan: Plan }> { return this.#json(`/api/projects/${id(pid)}/download-plan`); }
