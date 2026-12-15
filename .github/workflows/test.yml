@@ -24,10 +24,25 @@ jobs:
       - run: pnpm test
       - run: node tests/agent_integration.mjs
       - run: pnpm pack --pack-destination test-results
+      - name: Verify clean consumer and governed FFmpeg fixture
+        shell: bash
+        run: |
+          set -euo pipefail
+          package=$(realpath test-results/*.tgz)
+          sha256sum "$package" | sed 's| .*/|  |' > test-results/package.sha256
+          consumer=$(mktemp -d)
+          cp tests/governed_integration.mjs "$consumer/"
+          cd "$consumer"
+          printf '{"name":"video-consumer-fixture","version":"1.0.0","private":true,"type":"module"}\n' > package.json
+          npm install --ignore-scripts --no-audit --no-fund "$package"
+          VIDEO_RECEIPT_PATH="$GITHUB_WORKSPACE/test-results/governed-receipt.json" node governed_integration.mjs
       - uses: actions/upload-artifact@v4
         with:
           name: agntia-typescript-package
-          path: test-results/*.tgz
+          path: |
+            test-results/*.tgz
+            test-results/package.sha256
+            test-results/governed-receipt.json
   test:
     runs-on: ubuntu-latest
     timeout-minutes: 15
