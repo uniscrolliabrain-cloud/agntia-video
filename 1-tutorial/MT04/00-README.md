@@ -1,0 +1,2 @@
+# MT04 — Identidad vocal y subtítulos
+Base MT03 b4e84729791eb2687e89c8aa343e1bf78cd8d405. Diseño documental para ambas modalidades. Reutilizar agntia/audio.py, media.py, providers.py, models.py, storage.py, jobs.py. Speech to Speech (STS) con voz propia autorizada, alineación, transcripción final, subtítulos. No confundir RNNoise con clonación. Índice: [voz](01-elevenlabs.md), [audio](02-audio-alineacion.md), [subtítulos](03-subtitulos.md), [contratos](04-contratos.md), [handoff](05-handoff.md).
