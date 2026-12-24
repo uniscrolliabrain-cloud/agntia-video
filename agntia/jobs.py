@@ -1,6 +1,7 @@
 import copy
 import json
 import threading
+import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 
@@ -27,7 +28,7 @@ def submit(pid: str, kind: str, function):
         active = [j for j in JOBS.values() if j["status"] in ("queued", "running")]
         if len(active) >= 20:
             raise ValueError("Hay demasiados trabajos pendientes; espera a que terminen")
-        job = {"id": uuid.uuid4().hex, "project_id": pid, "kind": kind, "status": "queued", "message": "En cola", "outputs": []}
+        job = {"id": uuid.uuid4().hex, "project_id": pid, "kind": kind, "status": "queued", "message": "En cola", "outputs": [], "created_at": time.time()}
         JOBS[job["id"]] = job
         update(job)
 
