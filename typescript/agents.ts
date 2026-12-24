@@ -29,7 +29,7 @@ const plan: Schema = object({
   captions: { type: ['array', 'null'], maxItems: 3000, items: object({ start: number(), end: number(), text: str(2000) }) },
 }, ['segments', 'clips']);
 const settings: Schema = object({
-  source_language: choice('auto', 'es', 'en', 'fr'), subtitles: choice('off', 'original', 'es', 'en', 'fr'), fit: choice('contain', 'crop'),
+  source_language: choice('auto', 'es', 'en', 'fr'), subtitles: choice('off', 'original', 'es', 'en', 'fr'), fit: choice('contain', 'crop'), format: choice('horizontal', 'vertical', 'auto'),
   voice_enhancement: choice('off', 'studio', 'ai'), voice_strength: number(0, 1),
   music: object({ asset_id: nullableId, volume: number(0, 1), start: number(), loop: { type: 'boolean' }, ducking: { type: 'boolean' }, fade_seconds: number(0, 10) }, []),
 }, []);

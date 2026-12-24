@@ -7,6 +7,7 @@ export interface Settings {
   source_language: 'auto' | Language;
   subtitles: 'off' | 'original' | Language;
   fit: 'contain' | 'crop';
+  format?: 'horizontal' | 'vertical' | 'auto';
   voice_enhancement: 'off' | 'studio' | 'ai';
   voice_strength: number;
   music: MusicSettings;
@@ -22,7 +23,7 @@ export interface Analysis { summary: string; transcript: TranscriptItem[]; highl
 export interface Beats { times: number[]; bpm: number | null; duration?: number; regularity?: number; notice?: string }
 export interface Asset {
   id: string; name: string; stored_name: string; sha256: string; role: AssetRole;
-  duration: number; has_audio: boolean; has_video: boolean; analysis?: Analysis; beats?: Beats;
+  duration: number; has_audio: boolean; has_video: boolean; width?: number; height?: number; analysis?: Analysis; beats?: Beats;
 }
 export interface Project {
   id: string; name: string; revision: number; briefing: string; settings: Settings; plan: Plan; assets: Asset[];

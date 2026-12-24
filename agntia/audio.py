@@ -3,6 +3,7 @@ import array
 import bisect
 import json
 import math
+import re
 import statistics
 import tempfile
 import wave
@@ -21,6 +22,67 @@ def capabilities() -> dict:
         filters = ""
     return {"voice_ai": MODEL.is_file() and " arnndn " in filters, "voice_studio": " afftdn " in filters,
             "beats": bool(filters), "engine": "RNNoise / FFmpeg", "local": True}
+
+
+def silences(project: dict, asset: dict, threshold: float, minimum: float) -> list[tuple[float, float]]:
+    """Quiet stretches of a source in seconds, measured locally."""
+    log = media.run(["ffmpeg", "-nostdin", "-hide_banner", "-nostats", "-vn", "-i", str(storage.asset_path(project["id"], asset)),
+                     "-af", f"silencedetect=noise={threshold}dB:d={minimum}", "-f", "null", "-"], timeout=600).stderr
+    found, start = [], None
+    for word, value in re.findall(r"silence_(start|end): (-?[\d.]+)", log):
+        if word == "start":
+            start = max(0.0, float(value))
+        elif start is not None:
+            found.append((start, float(value)))
+            start = None
+    if start is not None:
+        found.append((start, asset["duration"]))
+    return found
+
+
+def without_silences(project: dict, threshold: float, minimum: float, padding: float, progress=lambda message: None) -> tuple[Plan, float]:
+    """Split the current cuts around silences. Without cuts, starts from every spoken video in order."""
+    assets = {a["id"]: a for a in project["assets"]}
+    segments = [dict(s) for s in project["plan"]["segments"]] or [
+        {"asset_id": a["id"], "start": 0.0, "end": a["duration"]} for a in project["assets"] if a["has_video"] and a["has_audio"] and a["role"] != "music"]
+    if not segments:
+        raise ValueError("Sube antes un vídeo con voz")
+    quiet, result, removed = {}, [], 0.0
+    for segment in segments:
+        voice = segment.get("audio_id") or segment["asset_id"]
+        if not assets[voice]["has_audio"]:
+            result.append(segment)
+            continue
+        if voice not in quiet:
+            progress(f"Buscando silencios en {assets[voice]['name']}")
+            quiet[voice] = silences(project, assets[voice], threshold, minimum)
+        # Silences are measured on the voice; the picture may start elsewhere.
+        begin = segment["start"] if not segment.get("audio_id") or segment.get("audio_start") is None else segment["audio_start"]
+        offset, limit, cursor = segment["start"] - begin, begin + segment["end"] - segment["start"], begin
+        keep = []
+        for start, end in quiet[voice]:
+            left = start + padding if start > begin else start
+            right = end - padding if end < limit else end
+            if right <= left or right <= cursor or left >= limit:
+                continue
+            if left - cursor >= 0.15:
+                keep.append((cursor, min(left, limit)))
+            cursor = max(cursor, right)
+        if limit - cursor >= 0.15:
+            keep.append((cursor, limit))
+        removed += segment["end"] - segment["start"] - sum(b - a for a, b in keep)
+        for a, b in keep:
+            piece = {**segment, "start": round(a + offset, 3), "end": round(b + offset, 3)}
+            if segment.get("audio_id"):
+                piece["audio_start"] = round(a, 3)
+            result.append(piece)
+    if not result:
+        raise ValueError("Todo parece silencio con ese ajuste. Prueba un umbral más bajo.")
+    if len(result) > 500:
+        raise ValueError("Salen demasiados cortes. Usa silencios más largos.")
+    # Clip and caption times belong to the previous edit, so they no longer match.
+    kept = {} if removed > 0.01 else {"clips": project["plan"].get("clips", []), "captions": project["plan"].get("captions")}
+    return validate_plan(Plan.model_validate({"segments": result, **kept}), project["assets"]), removed
 
 
 def voice_filter(settings: Settings, work: Path) -> str:

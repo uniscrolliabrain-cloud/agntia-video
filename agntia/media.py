@@ -27,11 +27,28 @@ def probe(path: Path) -> dict:
     duration = float(result.get("format", {}).get("duration", 0))
     if not 0 < duration < 86400:
         raise ValueError("El archivo necesita una duración válida inferior a 24 horas")
-    video = any(s["codec_type"] == "video" and not s.get("disposition", {}).get("attached_pic") for s in streams)
+    pictures = [s for s in streams if s["codec_type"] == "video" and not s.get("disposition", {}).get("attached_pic")]
+    video = bool(pictures)
     audio = any(s["codec_type"] == "audio" for s in streams)
     if not video and not audio:
         raise ValueError("No se ha encontrado vídeo ni audio")
-    return {"duration": duration, "has_video": video, "has_audio": audio}
+    result = {"duration": duration, "has_video": video, "has_audio": audio}
+    if video:
+        width, height = int(pictures[0].get("width", 0)), int(pictures[0].get("height", 0))
+        # Phones store landscape frames plus a rotation; FFmpeg applies it when decoding.
+        turn = next((abs(int(float(d["rotation"]))) for d in pictures[0].get("side_data_list", []) if "rotation" in d), 0)
+        result.update(width=height, height=width) if turn % 180 == 90 else result.update(width=width, height=height)
+    return result
+
+
+def is_vertical(project: dict, plan: Plan) -> bool:
+    """Orientation of the whole edit. Independent clips are always vertical."""
+    choice = project["settings"].get("format", "horizontal")
+    if choice != "auto":
+        return choice == "vertical"
+    assets = {a["id"]: a for a in project["assets"]}
+    first = next((assets[s.asset_id] for s in plan.segments if assets[s.asset_id]["has_video"]), None)
+    return bool(first and first.get("height", 0) > first.get("width", 0))
 
 
 def resize(width: int, height: int, fit: str) -> str:
@@ -40,11 +57,11 @@ def resize(width: int, height: int, fit: str) -> str:
     return f"scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color=0x10121a,setsar=1,fps=25"
 
 
-def render(project: dict, plan: Plan, target: Path, vertical=False, preview=True, cues=None, timeline_start=0.0):
+def render(project: dict, plan: Plan, target: Path, vertical=False, preview=True, cues=None, timeline_start=0.0, progress=None, clip=True):
     from . import audio as audio_effects
     if not plan.segments:
         raise ValueError("Añade al menos un corte al montaje")
-    width, height = ((270, 480) if vertical else (854, 480)) if preview else ((1080, 1920) if vertical else (1920, 1080))
+    width, height = (((270, 480) if clip else (480, 854)) if vertical else (854, 480)) if preview else ((1080, 1920) if vertical else (1920, 1080))
     assets = {a["id"]: a for a in project["assets"]}
     settings = validate_settings(Settings.model_validate(project["settings"]), project["assets"])
     music = assets.get(settings.music.asset_id)
@@ -56,6 +73,8 @@ def render(project: dict, plan: Plan, target: Path, vertical=False, preview=True
         for number, segment in enumerate(plan.segments):
             source = assets[segment.asset_id]
             duration = segment.end - segment.start
+            if progress:
+                progress(f"Corte {number + 1} de {len(plan.segments)}")
             args = ["ffmpeg", "-nostdin", "-v", "error", "-y", "-threads", "2"]
             if source["has_video"]:
                 args += ["-ss", str(segment.start), "-i", str(asset_path(project["id"], source))]
@@ -135,6 +154,26 @@ def thumbnail(project: dict, asset: dict) -> Path:
             args += ["-filter_complex", "[0:a]aformat=channel_layouts=mono,showwavespic=s=360x204:colors=0x9a81ed", "-frames:v", "1"]
         args += ["-threads", "1", "-filter_threads", "1", "-filter_complex_threads", "1", str(temp)]
         run(args, timeout=120)
+        temp.replace(target)
+    return target
+
+
+def frame(project: dict, asset: dict, second: float) -> Path:
+    """One small JPEG of a source, cached. `second` belongs to the source file."""
+    if not asset["has_video"]:
+        raise ValueError("Ese archivo no tiene imagen")
+    tick = round(max(0.0, min(second, asset["duration"] - 0.1)) * 2)
+    directory = asset_path(project["id"], asset).parent.parent / "frames" / asset["id"]
+    target = directory / f"{tick:06d}.jpg"
+    if target.exists():
+        return target
+    directory.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=directory) as work:
+        temp = Path(work) / "frame.jpg"
+        run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-ss", str(tick / 2), "-i", str(asset_path(project["id"], asset)), "-frames:v", "1",
+             "-vf", "scale=320:320:force_original_aspect_ratio=decrease", "-q:v", "5", "-threads", "1", str(temp)], timeout=60)
+        if not temp.exists():
+            raise ValueError("No se ha podido leer ese fotograma")
         temp.replace(target)
     return target
 

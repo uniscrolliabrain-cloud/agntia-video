@@ -21,6 +21,8 @@ class Settings(StrictModel):
     source_language: Literal["auto", "es", "en", "fr"] = "auto"
     subtitles: Literal["off", "original", "es", "en", "fr"] = "off"
     fit: Literal["contain", "crop"] = "contain"
+    # "auto" follows the first cut: a phone video stays vertical.
+    format: Literal["horizontal", "vertical", "auto"] = "horizontal"
     voice_enhancement: Literal["off", "studio", "ai"] = "off"
     voice_strength: float = Field(default=0.8, ge=0, le=1)
     music: MusicSettings = Field(default_factory=MusicSettings)

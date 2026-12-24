@@ -42,6 +42,45 @@ def write(project: dict):
         temp.replace(path)
 
 
+HISTORY = 20
+
+
+def remember(project: dict):
+    """Keep the edit that is about to be replaced, so it can be undone."""
+    with LOCK:
+        path = project_dir(project["id"]) / "history.json"
+        past = json.loads(path.read_text(encoding="utf-8")) if path.exists() else []
+        entry = {"plan": project["plan"], "settings": project["settings"]}
+        if past and past[-1] == entry:
+            return
+        temp = path.with_suffix(".tmp")
+        temp.write_text(json.dumps((past + [entry])[-HISTORY:], ensure_ascii=False), encoding="utf-8")
+        temp.replace(path)
+
+
+def undo(pid: str) -> dict | None:
+    with LOCK:
+        path, project = project_dir(pid) / "history.json", read(pid)
+        past = json.loads(path.read_text(encoding="utf-8")) if path.exists() else []
+        current = {"plan": project["plan"], "settings": project["settings"]}
+        while past and past[-1] == current:
+            past.pop()
+        if not past:
+            return None
+        project.update(past.pop())
+        project["revision"] += 1
+        temp = path.with_suffix(".tmp")
+        temp.write_text(json.dumps(past, ensure_ascii=False), encoding="utf-8")
+        temp.replace(path)
+        write(project)
+        return project
+
+
+def can_undo(pid: str) -> bool:
+    path = project_dir(pid) / "history.json"
+    return path.exists() and path.read_text(encoding="utf-8") != "[]"
+
+
 def create(name: str) -> dict:
     project = {"id": uuid.uuid4().hex, "name": name, "assets": [], "briefing": "", "messages": [],
                "settings": Settings().model_dump(),
