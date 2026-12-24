@@ -1,0 +1,2 @@
+# MT03 — Screen recording humano
+Continuación MT02 (9f16f7ab34ae1487f1eba01c4eee1e0012d9cdf4). Diseño documental. Una grabación de 60 s con voz; opcionalmente eventos React o indicadores Android. No exigir segunda narración. Reutilizar upload, probe, storage, jobs y Gemini existentes. Índice: [captura](01-captura-humana.md), [visión](02-opencv.md), [Gemini](03-gemini.md), [fusión](04-manifest.md), [implementación](05-handoff.md).
