@@ -1,0 +1,2 @@
+# MT02 — Captura automática y narración
+Diseño técnico, no código ejecutado. Base: MT01 d60132188ddf4c9cba1ad981752d785250cd7320; lectura adicional app.py y static. Objetivo: Claude entrega vídeo limpio y eventos; Alfonso abre vídeo en móvil, habla y pulsa finalizar. No grabar de nuevo pantalla ni requerir segunda narración. Índice: [captura](01-playwright.md), [contrato](02-contratos.md), [narración](03-narration-studio.md), [integración y pruebas](04-handoff.md).
