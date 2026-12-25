@@ -234,7 +234,7 @@ def ass(cues: list[dict], style: CaptionStyle, width: int, height: int, font: st
     elif style.template == "word":
         border_style, outline, shadow, primary, secondary, outline_color, back_color, bold = 1, max(2, int(round(size * 0.055))), 1, color, "&H00FFFFFF", "&H00000000", "&H99000000", -1
     else:
-        border_style, outline, shadow, primary, secondary, outline_color, back_color, bold = 1, max(2, int(round(size * 0.055))), 1, color, color, "&H00000000", "&H99000000", 0
+        border_style, outline, shadow, primary, secondary, outline_color, back_color, bold = 1, max(2, int(round(size * 0.055))), 1, color, color, "&H00000000", "&H99000000", -1
     header = [
         "[Script Info]", "ScriptType: v4.00+", f"PlayResX: {width}", f"PlayResY: {height}",
         "WrapStyle: 0", "ScaledBorderAndShadow: yes", "", "[V4+ Styles]",

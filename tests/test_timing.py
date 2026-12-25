@@ -53,6 +53,13 @@ class TimingTests(unittest.TestCase):
         self.assertEqual([w["text"] for w in cues[1]["words"]], ["quitar"])
         self.assertAlmostEqual(cues[1]["words"][-1]["end"], 10.2, places=6)
 
+    def test_shared_cuts_and_subtitles(self):
+        shared = json.loads((Path(__file__).parent / "timing-cases.json").read_text(encoding="utf-8"))
+        for case in shared["cut"]:
+            self.assertEqual(timing.cut_segment(case["segment"], case["left"], case["right"]), case["expect"])
+        for case in shared["subtitles"]:
+            self.assertEqual(timing.project_subtitles(case["plan"], case["subtitles"]), case["expect"])
+
 
 if __name__ == "__main__":
     unittest.main()

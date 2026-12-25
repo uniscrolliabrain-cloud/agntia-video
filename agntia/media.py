@@ -102,7 +102,10 @@ def look(segment, duration: float, width: int, height: int) -> str:
         level = f"clip((val*{color.brightness}-127.5)*{color.contrast}+127.5,0,255)"
         filters += ["format=gbrp", f"lutrgb=r='{level}':g='{level}':b='{level}'"]
     if color and color.saturation != 1:
-        filters += ["format=yuv444p", f"eq=saturation={color.saturation}"]
+        # La matriz de saturate() en CSS: así el gris de cada color es el mismo que en el panel.
+        s, luma = color.saturation, (0.213, 0.715, 0.072)
+        rows = ":".join(f"{out}{src}={luma[n] * (1 - s) + (s if out == src else 0):.4f}" for out in "rgb" for n, src in enumerate("rgb"))
+        filters += ["format=gbrp", f"colorchannelmixer={rows}"]
     if segment.fade_in > 0:
         filters.append(f"fade=t=in:st=0:d={min(segment.fade_in, duration)}:color={segment.fade_color}")
     if segment.fade_out > 0:
