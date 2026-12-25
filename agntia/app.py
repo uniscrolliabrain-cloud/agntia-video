@@ -11,12 +11,15 @@ from typing import Literal
 
 from fastapi import FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi import Response
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import Field
 
-from . import audio, jobs, media, providers, storage
-from .models import Plan, Settings, StrictModel, slice_plan, validate_plan, validate_settings
+import re
+
+from . import audio, captions as caption_tools, jobs, materials, media, providers, storage
+from .models import Plan, Settings, StrictModel, captions_to_subtitles, slice_plan, validate_plan, validate_settings
 
 app = FastAPI(title="Agntia-video", version="0.4.0")
 STATIC = Path(__file__).parent / "static"
@@ -51,6 +54,32 @@ async def value_error(request, exc):
 @app.exception_handler(FileNotFoundError)
 async def missing(request, exc):
     return JSONResponse({"detail": "No se ha encontrado el proyecto o archivo"}, status_code=404)
+
+
+@app.exception_handler(storage.RevisionConflict)
+async def revision_conflict(request, exc):
+    return JSONResponse({"detail": "El proyecto ha cambiado. Lee la versión actual antes de editar.", "error": "revision"}, status_code=409)
+
+
+@app.exception_handler(storage.LaterChanges)
+async def later_changes(request, exc):
+    return JSONResponse({"detail": "Hay cambios posteriores a ese encargo. Confirma si quieres perderlos.", "error": "later_changes"}, status_code=409)
+
+
+GROUP_ID = re.compile(r"^[a-zA-Z0-9_-]{1,80}$")
+TOOL_ID = re.compile(r"^[a-z_]{1,40}$")
+
+
+def change_meta(request: Request | None) -> tuple[str | None, str, str]:
+    """Grupo y autor del cambio desde cabeceras validadas; sin ellas, persona."""
+    if request is None:
+        return None, "person", "edit"
+    group = request.headers.get("x-change-group", "")
+    actor = request.headers.get("x-change-actor", "")
+    tool = request.headers.get("x-change-tool", "")
+    return (group if GROUP_ID.fullmatch(group) else None,
+            actor if actor in ("agent", "person") else "person",
+            tool if TOOL_ID.fullmatch(tool) else "edit")
 
 
 class Login(StrictModel):
@@ -97,6 +126,8 @@ def create(data: NewProject):
 
 @app.get("/api/projects/{pid}")
 def project(pid: str):
+    p = storage.read(pid)
+    materials.ensure(pid, p)
     return storage.read(pid)
 
 
@@ -107,18 +138,31 @@ class ProjectEdit(StrictModel):
     briefing: str = Field(max_length=20000)
 
 
+def with_bound_captions(current: dict, incoming: dict) -> dict:
+    """Un montaje antiguo con captions pasa a subtitles ligados al archivo sin perder texto."""
+    if (current.get("subtitles") is None and incoming.get("subtitles") is None
+            and current.get("captions") and incoming.get("captions") is None):
+        converted = captions_to_subtitles(Plan.model_validate(current))
+        if converted:
+            incoming = {**incoming, "subtitles": converted}
+    return incoming
+
+
 @app.put("/api/projects/{pid}")
-def save(pid: str, data: ProjectEdit):
+def save(pid: str, data: ProjectEdit, request: Request):
+    group, actor, tool = change_meta(request)
     with storage.LOCK:
         p = storage.read(pid)
         if data.revision != p["revision"]:
             raise HTTPException(409, "El proyecto ha cambiado. Recárgalo antes de guardar.")
-        validate_plan(data.plan, p["assets"])
+        before_plan, before_settings = copy.deepcopy(p["plan"]), copy.deepcopy(p["settings"])
+        incoming = with_bound_captions(p["plan"], data.plan.model_dump())
+        validate_plan(Plan.model_validate(incoming), p["assets"])
         validate_settings(data.settings, p["assets"])
         if data.settings.voice_enhancement == "ai" and not audio.capabilities()["voice_ai"]:
             raise ValueError("Tu FFmpeg no incluye arnndn o falta el modelo RNNoise. Usa limpieza clásica o instala FFmpeg con arnndn.")
-        storage.remember(p)
-        p.update(settings=data.settings.model_dump(), plan=data.plan.model_dump(), briefing=data.briefing, revision=p["revision"] + 1)
+        p.update(settings=data.settings.model_dump(), plan=incoming, briefing=data.briefing, revision=p["revision"] + 1)
+        storage.record(p, before_plan, before_settings, actor=actor, tool=tool, group=group)
         storage.write(p)
     return p
 
@@ -131,32 +175,37 @@ class ProjectPatch(StrictModel):
 
 
 @app.patch("/api/projects/{pid}")
-def patch_project(pid: str, data: ProjectPatch):
+def patch_project(pid: str, data: ProjectPatch, request: Request):
     """Apply partial settings atomically, without losing another editor's changes."""
+    group, actor, tool = change_meta(request)
     with storage.LOCK:
         p = storage.read(pid)
         if data.revision != p["revision"]:
             raise HTTPException(409, "El proyecto ha cambiado. Lee la versión actual antes de editar.")
+        before_plan, before_settings = copy.deepcopy(p["plan"]), copy.deepcopy(p["settings"])
         settings = copy.deepcopy(p["settings"])
         if data.settings is not None:
             for key, value in data.settings.items():
                 if key == "music" and isinstance(value, dict):
                     settings["music"].update(value)
+                elif key == "caption_style" and isinstance(value, dict):
+                    settings["caption_style"].update(value)
                 else:
                     settings[key] = value
         validated = validate_settings(Settings.model_validate(settings), p["assets"])
         if validated.voice_enhancement == "ai" and not audio.capabilities()["voice_ai"]:
             raise ValueError("La mejora RNNoise no está disponible en este servidor")
+        incoming = None
         if data.plan is not None:
-            validate_plan(data.plan, p["assets"])
-        if data.plan is not None or data.settings is not None:
-            storage.remember(p)
-        if data.plan is not None:
-            p["plan"] = data.plan.model_dump()
+            incoming = with_bound_captions(p["plan"], data.plan.model_dump())
+            validate_plan(Plan.model_validate(incoming), p["assets"])
+        if incoming is not None:
+            p["plan"] = incoming
         if data.briefing is not None:
             p["briefing"] = data.briefing
         p["settings"] = validated.model_dump()
         p["revision"] += 1
+        storage.record(p, before_plan, before_settings, actor=actor, tool=tool, group=group)
         storage.write(p)
     return p
 
@@ -172,11 +221,14 @@ def register(pid: str, path: Path, name: str):
                 path.unlink()
                 return existing
             asset = {"id": uuid.uuid4().hex, "name": name, "stored_name": path.name, "sha256": sha,
-                     "role": "dialogue" if metadata["has_audio"] else "broll", **metadata}
+                     "role": "dialogue" if metadata["has_audio"] else "broll", **metadata,
+                     "prepared": {"proxy": "pending", "wave": "pending", "strip": "pending"}}
             p["assets"].append(asset)
             p["revision"] += 1
             storage.write(p)
-            return asset
+        # Material ligero en la cola de fondo: no retrasa ni bloquea la subida.
+        materials.schedule(pid, asset["id"])
+        return asset
     except Exception:
         path.unlink(missing_ok=True)
         raise
@@ -307,7 +359,8 @@ class SilenceRequest(StrictModel):
 
 
 @app.post("/api/projects/{pid}/remove-silences")
-def remove_silences(pid: str, data: SilenceRequest):
+def remove_silences(pid: str, data: SilenceRequest, request: Request):
+    group, actor, tool = change_meta(request)
     snapshot = storage.read(pid)
     if snapshot["revision"] != data.revision:
         raise HTTPException(409, "El proyecto ha cambiado. Lee la versión actual antes de editar.")
@@ -317,9 +370,10 @@ def remove_silences(pid: str, data: SilenceRequest):
             p = storage.read(pid)
             if p["revision"] != snapshot["revision"]:
                 raise ValueError("El proyecto cambió mientras se buscaban silencios. Vuelve a intentarlo.")
-            storage.remember(p)
+            before_plan, before_settings = copy.deepcopy(p["plan"]), copy.deepcopy(p["settings"])
             p["plan"] = plan.model_dump()
             p["revision"] += 1
+            storage.record(p, before_plan, before_settings, actor=actor, tool=tool if tool != "edit" else "remove_silences", group=group)
             storage.write(p)
         return {"removed_seconds": round(removed, 1), "cuts": len(plan.segments), "revision": p["revision"]}
     return jobs.submit(pid, "silences", work)
@@ -346,7 +400,10 @@ def source_frame(pid: str, aid: str, second: float):
 def live(pid: str):
     """What an editor on screen needs to follow the work of an agent."""
     p = storage.read(pid)
-    return {"project": {k: v for k, v in p.items() if k not in ("messages", "beat_undo")}, "can_undo": storage.can_undo(pid), "jobs": jobs.list_jobs(pid)[:12]}
+    materials.ensure(pid, p)
+    p = storage.read(pid)
+    return {"project": {k: v for k, v in p.items() if k not in ("messages", "beat_undo", "changes")},
+            "can_undo": storage.can_undo(pid), "jobs": jobs.list_jobs(pid)[:12]}
 
 
 class AssetRole(StrictModel):
@@ -516,7 +573,11 @@ def render(pid: str, data: RenderRequest):
             target = directory / f"{label}.mp4"
             media.render(p, variant, target, vertical=vertical, preview=data.mode == "preview", cues=cues, timeline_start=timeline_start, clip=label != "podcast",
                          progress=lambda step, stage=stage: progress(f"{stage} · {step}"))
-            outputs.append({"name": label, "url": f"/api/projects/{pid}/renders/{group}/{target.name}", "srt": f"/api/projects/{pid}/renders/{group}/{label}.srt" if cues else None})
+            outputs.append({"name": label, "url": f"/api/projects/{pid}/renders/{group}/{target.name}",
+                            "srt": f"/api/projects/{pid}/renders/{group}/{label}.srt" if cues else None,
+                            "ass": f"/api/projects/{pid}/renders/{group}/{label}.ass" if cues else None})
+        if data.mode == "preview":
+            storage.cleanup_previews(pid, group)
         return {"outputs": outputs, "revision": p["revision"], "mode": data.mode}
     return jobs.submit(pid, data.mode, work)
 
@@ -537,12 +598,139 @@ def project_job(pid: str, jid: str):
 def output(pid: str, group: str, filename: str):
     storage.read(pid)
     storage.identifier(group)
-    if filename != "podcast.mp4" and filename != "podcast.srt" and not __import__("re").fullmatch(r"clip-\d{2}\.(mp4|srt)", filename):
+    if filename != "podcast.mp4" and filename != "podcast.srt" and filename != "podcast.ass" and not re.fullmatch(r"clip-\d{2}\.(mp4|srt|ass)", filename):
         raise HTTPException(404, "Exportación no encontrada")
     path = storage.project_dir(pid) / "renders" / group / filename
     if not path.is_file():
         raise HTTPException(404, "Exportación no encontrada")
     return FileResponse(path)
+
+
+def ranged_file(path: Path, media_type: str, request: Request):
+    size = path.stat().st_size
+    headers = {"accept-ranges": "bytes", "cache-control": "private, max-age=3600"}
+    if size == 0:
+        return Response(content=b"", media_type=media_type, headers=headers)
+    start, end, status = 0, size - 1, 200
+    header = request.headers.get("range")
+    if header:
+        found = re.fullmatch(r"bytes=(\d{0,15})-(\d{0,15})", header.strip())
+        if not found or (not found.group(1) and not found.group(2)):
+            raise HTTPException(416, "Rango no válido", headers={"Content-Range": f"bytes */{size}"})
+        if found.group(1):
+            start = int(found.group(1))
+            end = int(found.group(2)) if found.group(2) else size - 1
+        else:
+            start = max(0, size - int(found.group(2)))
+        if start >= size or end < start:
+            raise HTTPException(416, "Rango no válido", headers={"Content-Range": f"bytes */{size}"})
+        end = min(end, size - 1)
+        status = 206
+        headers["content-range"] = f"bytes {start}-{end}/{size}"
+    length = end - start + 1
+    headers["content-length"] = str(length)
+
+    def chunks():
+        with path.open("rb") as handle:
+            handle.seek(start)
+            left = length
+            while left > 0:
+                data = handle.read(min(65536, left))
+                if not data:
+                    break
+                left -= len(data)
+                yield data
+
+    return StreamingResponse(chunks(), status_code=status, media_type=media_type, headers=headers)
+
+
+@app.get("/api/projects/{pid}/assets/{aid}/preview/{kind}")
+def asset_preview(pid: str, aid: str, kind: str, request: Request):
+    """Solo material ligero del montaje: copia, onda o tira. La clave del motor va en el puente."""
+    p = storage.read(pid)
+    storage.identifier(aid)
+    if kind not in materials.KINDS:
+        raise HTTPException(404, "Material no encontrado")
+    asset = next((a for a in p["assets"] if a["id"] == aid), None)
+    if not asset:
+        raise HTTPException(404, "Archivo no encontrado")
+    path = materials.material_path(pid, aid, kind)
+    if not path.is_file() or (asset.get("prepared", {}).get(kind) != "ready"):
+        raise HTTPException(404, "Material no preparado")
+    return ranged_file(path, {"proxy": "video/mp4", "wave": "application/octet-stream", "strip": "image/jpeg"}[kind], request)
+
+
+@app.get("/api/projects/{pid}/changes")
+def project_changes(pid: str, after: int = 0):
+    storage.read(pid)
+    if after < 0:
+        raise ValueError("Cursor no válido")
+    return storage.changes_since(pid, after)
+
+
+class GroupRevision(StrictModel):
+    revision: int
+    force: bool = False
+
+
+@app.post("/api/projects/{pid}/changes/{group}/apply")
+def apply_changes(pid: str, group: str, data: GroupRevision):
+    if not GROUP_ID.fullmatch(group):
+        raise HTTPException(404, "Cambio no encontrado")
+    try:
+        return storage.apply_group(pid, group, data.revision)
+    except ValueError as exc:
+        raise HTTPException(404, str(exc) or "Cambio no encontrado")
+
+
+@app.post("/api/projects/{pid}/changes/{group}/undo")
+def undo_changes(pid: str, group: str, data: GroupRevision):
+    if not GROUP_ID.fullmatch(group):
+        raise HTTPException(404, "Cambio no encontrado")
+    try:
+        return storage.undo_group(pid, group, data.revision, data.force)
+    except ValueError as exc:
+        raise HTTPException(404, str(exc) or "Cambio no encontrado")
+
+
+class CaptionRequest(StrictModel):
+    language: Literal["auto", "es", "en", "fr"] = "es"
+    asset: str | None = None
+
+
+@app.post("/api/projects/{pid}/captions")
+def make_captions(pid: str, data: CaptionRequest, request: Request):
+    """Transcribe con tiempo por palabra y coloca subtitulos por tandas (cola principal)."""
+    group, actor, tool = change_meta(request)
+    p = storage.read(pid)
+    if data.asset:
+        storage.identifier(data.asset)
+        asset = next((a for a in p["assets"] if a["id"] == data.asset), None)
+    else:
+        order = [s["asset_id"] for s in p["plan"].get("segments", [])]
+        candidates = sorted(p["assets"], key=lambda a: order.index(a["id"]) if a["id"] in order else 999)
+        asset = next((a for a in candidates if a["has_audio"] and a["role"] != "music"), None)
+    if not asset or not asset["has_audio"]:
+        raise ValueError("No hay ningún archivo con voz para transcribir")
+    language = "es" if data.language == "auto" else data.language
+    asset_id = asset["id"]
+
+    def work(progress):
+        return caption_tools.transcribe_project(pid, asset_id, language, group, actor, tool, progress)
+
+    return jobs.submit(pid, "captions", work)
+
+
+@app.delete("/api/projects/{pid}")
+def remove_project(pid: str):
+    storage.delete_project(pid)
+    return {"deleted": True, "id": pid}
+
+
+@app.post("/api/projects/{pid}/cancel")
+def cancel_project(pid: str):
+    storage.read(pid)
+    return {"requested": True, "cancelled": jobs.cancel(pid)}
 
 
 @app.get("/api/projects/{pid}/download-plan")
