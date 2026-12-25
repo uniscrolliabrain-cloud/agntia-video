@@ -1,4 +1,4 @@
-import type { Asset, AssetRole, Job, Plan, Project, ProjectPatch, Status } from './types.js';
+import type { Asset, AssetRole, ChangesPage, Job, Plan, Project, ProjectPatch, Status } from './types.js';
 export type * from './types.js';
 
 export class AgntiaError extends Error {
@@ -69,13 +69,26 @@ export class AgntiaClient {
     return this.#json(`/api/projects/${id(pid)}/snap-beats`, 'POST', { revision, tolerance, minimum });
   }
   undoBeats(pid: string, revision: number): Promise<Project> { return this.#json(`/api/projects/${id(pid)}/undo-beats`, 'POST', { revision }); }
+  deleteProject(pid: string): Promise<{ deleted: boolean; id: string }> { return this.#json(`/api/projects/${id(pid)}`, 'DELETE'); }
+  listChanges(pid: string, after = 0): Promise<ChangesPage> { return this.#json(`/api/projects/${id(pid)}/changes?after=${Math.max(0, Math.floor(after))}`); }
+  applyChange(pid: string, group: string, revision: number): Promise<{ seen: boolean; group: string; revision: number }> {
+    return this.#json(`/api/projects/${id(pid)}/changes/${encodeURIComponent(group)}/apply`, 'POST', { revision });
+  }
+  /** Deshace el encargo entero; con force=true acepta perder cambios posteriores (el panel pregunta antes). */
+  undoChange(pid: string, group: string, revision: number, force = false): Promise<Project> {
+    return this.#json(`/api/projects/${id(pid)}/changes/${encodeURIComponent(group)}/undo`, 'POST', { revision, force });
+  }
+  captions(pid: string, language: 'es' | 'en' | 'fr' | 'auto' = 'es', asset?: string): Promise<Job> {
+    return this.#json(`/api/projects/${id(pid)}/captions`, 'POST', { language, ...(asset ? { asset: id(asset) } : {}) });
+  }
+  cancelProject(pid: string): Promise<{ requested: boolean; cancelled: string[] }> { return this.#json(`/api/projects/${id(pid)}/cancel`, 'POST'); }
   render(pid: string, mode: 'preview' | 'export' = 'preview'): Promise<Job> { return this.#json(`/api/projects/${id(pid)}/render`, 'POST', { mode }); }
   listJobs(pid: string): Promise<Job[]> { return this.#json(`/api/projects/${id(pid)}/jobs`); }
   getJob(pid: string, jid: string, signal?: AbortSignal): Promise<Job> { return this.#json(`/api/projects/${id(pid)}/jobs/${id(jid)}`, 'GET', undefined, signal); }
   getPlan(pid: string): Promise<{ name: string; briefing: string; settings: Project['settings']; plan: Plan }> { return this.#json(`/api/projects/${id(pid)}/download-plan`); }
   /** Paths are restricted before adding the token. No arbitrary URL download/SSRF tool. */
   download(path: string, range?: string): Promise<Response> {
-    if (!/^\/api\/projects\/[a-f0-9]{32}\/(?:renders\/[a-f0-9]{32}\/(?:podcast|clip-\d{2})\.(?:mp4|srt)|assets\/[a-f0-9]{32}\/media)$/.test(path)) {
+    if (!/^\/api\/projects\/[a-f0-9]{32}\/(?:renders\/[a-f0-9]{32}\/(?:podcast|clip-\d{2})\.(?:mp4|srt|ass)|assets\/[a-f0-9]{32}\/media)$/.test(path)) {
       throw new TypeError('Only Agntia source media and render paths can be downloaded');
     }
     return this.#response(path, { headers: range ? { Range: range } : undefined });

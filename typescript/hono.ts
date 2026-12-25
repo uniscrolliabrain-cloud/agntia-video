@@ -16,8 +16,9 @@ export function createAgntiaRouter(options: HonoOptions): Hono {
   const tools = createAgntiaTools(options.client, options);
   function outputLinks(result: unknown, prefix: string): unknown {
     if (!result || typeof result !== 'object' || !('outputs' in result) || !Array.isArray(result.outputs)) return result;
-    return { ...result, outputs: result.outputs.map((output: { url: string; srt?: string | null }) => ({
+    return { ...result, outputs: result.outputs.map((output: { url: string; srt?: string | null; ass?: string | null }) => ({
       ...output, url: prefix + output.url.replace(/^\/api/, ''), srt: output.srt ? prefix + output.srt.replace(/^\/api/, '') : null,
+      ...(output.ass !== undefined ? { ass: output.ass ? prefix + output.ass.replace(/^\/api/, '') : null } : {}),
     })) };
   }
   app.use('*', async (c, next) => {
