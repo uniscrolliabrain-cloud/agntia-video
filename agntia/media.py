@@ -3,6 +3,8 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from . import captions as caption_tools
+from . import timing
 from .models import Plan, Settings, validate_settings
 from .storage import asset_path
 
@@ -65,14 +67,14 @@ def render(project: dict, plan: Plan, target: Path, vertical=False, preview=True
     assets = {a["id"]: a for a in project["assets"]}
     settings = validate_settings(Settings.model_validate(project["settings"]), project["assets"])
     music = assets.get(settings.music.asset_id)
-    duration_total = sum(s.end-s.start for s in plan.segments)
+    duration_total = timing.plan_length(plan)
     target.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="render-", dir=target.parent) as directory:
         work = Path(directory)
         pieces = []
         for number, segment in enumerate(plan.segments):
             source = assets[segment.asset_id]
-            duration = segment.end - segment.start
+            duration = timing.segment_length(segment)
             if progress:
                 progress(f"Corte {number + 1} de {len(plan.segments)}")
             args = ["ffmpeg", "-nostdin", "-v", "error", "-y", "-threads", "2"]
@@ -112,16 +114,23 @@ def render(project: dict, plan: Plan, target: Path, vertical=False, preview=True
         args += ["-filter_complex_threads", "1", "-filter_complex", audio_effects.mix_filter(settings, duration_total, music, timeline_start), "-map", "0:v:0", "-map", "[outa]", "-t", str(duration_total)]
         if cues:
             (work / "subtitles.srt").write_text(srt(cues), encoding="utf-8")
-            args += ["-vf", "subtitles=subtitles.srt", "-c:v", "libx264", "-preset", "ultrafast" if preview else "fast", "-crf", "25" if preview else "21", "-threads", "2", "-filter_threads", "1"]
+            style = settings.caption_style
+            (work / "subtitles.ass").write_text(caption_tools.ass(cues, style, width, height), encoding="utf-8")
+            args += ["-vf", "subtitles=subtitles.ass", "-c:v", "libx264", "-preset", "ultrafast" if preview else "fast", "-crf", "25" if preview else "21", "-threads", "2", "-filter_threads", "1"]
         else:
             args += ["-c:v", "copy"]
         args += ["-c:a", "aac", "-movflags", "+faststart", str(target.resolve())]
         run(args, cwd=work)
     if cues:
         target.with_suffix(".srt").write_text(srt(cues), encoding="utf-8")
+        target.with_suffix(".ass").write_text(
+            caption_tools.ass(cues, settings.caption_style, width, height), encoding="utf-8")
 
 
 def timeline_cues(project: dict, plan: Plan) -> list[dict]:
+    """Subtitulos en tiempo de montaje: primero subtitles, luego captions antiguos."""
+    if plan.subtitles is not None:
+        return timing.project_subtitles(plan, plan.subtitles)
     if plan.captions is not None:
         return sorted([cue.model_dump() for cue in plan.captions], key=lambda cue: cue["start"])
     assets = {a["id"]: a for a in project["assets"]}
@@ -129,7 +138,7 @@ def timeline_cues(project: dict, plan: Plan) -> list[dict]:
     for segment in plan.segments:
         source = assets[segment.audio_id or segment.asset_id]
         begin = (segment.audio_start if segment.audio_start is not None else segment.start) if segment.audio_id else segment.start
-        duration = segment.end - segment.start
+        duration = timing.segment_length(segment)
         for item in source.get("analysis", {}).get("transcript", []):
             left, right = max(begin, item["start"]), min(begin + duration, item["end"])
             if right > left and item.get("text", "").strip():

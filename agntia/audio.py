@@ -9,8 +9,8 @@ import tempfile
 import wave
 from pathlib import Path
 
-from . import media, storage
-from .models import Plan, Settings, validate_plan
+from . import media, storage, timing
+from .models import Plan, Settings, captions_to_subtitles, validate_plan
 
 MODEL = Path(__file__).parent / "resources" / "rnnoise.rnnn"
 
@@ -80,8 +80,17 @@ def without_silences(project: dict, threshold: float, minimum: float, padding: f
         raise ValueError("Todo parece silencio con ese ajuste. Prueba un umbral más bajo.")
     if len(result) > 500:
         raise ValueError("Salen demasiados cortes. Usa silencios más largos.")
-    # Clip and caption times belong to the previous edit, so they no longer match.
-    kept = {} if removed > 0.01 else {"clips": project["plan"].get("clips", []), "captions": project["plan"].get("captions")}
+    # Los subtitulos ligados al archivo original sobreviven al recorte. Los antiguos
+    # (tiempo de montaje) se convierten para no perder las correcciones.
+    previous = Plan.model_validate(project["plan"])
+    subtitles = previous.subtitles
+    if subtitles is None and previous.captions:
+        converted = captions_to_subtitles(previous, project["assets"])
+        subtitles = converted
+    kept = {"clips": [] if removed > 0.01 else project["plan"].get("clips", []),
+            "captions": None if subtitles is not None else project["plan"].get("captions")}
+    if subtitles is not None:
+        kept["subtitles"] = subtitles
     return validate_plan(Plan.model_validate({"segments": result, **kept}), project["assets"]), removed
 
 
@@ -201,7 +210,7 @@ def snap_to_beats(project: dict, tolerance: float, minimum: float) -> tuple[Plan
         raise ValueError("Necesitas al menos dos cortes para ajustar una transición al beat")
     boundaries, capacities = [0.0], []
     for segment in plan.segments:
-        boundaries.append(boundaries[-1] + segment.end - segment.start)
+        boundaries.append(boundaries[-1] + timing.segment_length(segment))
         capacity = index[segment.asset_id]["duration"] - segment.start
         if segment.audio_id:
             begin = segment.audio_start if segment.audio_start is not None else segment.start
