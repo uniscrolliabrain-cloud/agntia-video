@@ -55,7 +55,7 @@ class EditingTests(unittest.TestCase):
         while time.monotonic() < deadline:
             asset = next(a for a in storage.read(self.pid)["assets"] if a["id"] == asset_id)
             prepared = asset.get("prepared") or {}
-            if all(prepared.get(kind) in ("ready", "error") for kind in materials.KINDS):
+            if all(prepared.get(kind) in ("ready", "error") for kind in materials.MEDIA_KINDS):
                 return prepared
             time.sleep(.05)
         self.fail("El material ligero no terminó")
@@ -119,7 +119,7 @@ class EditingTests(unittest.TestCase):
             with self.subTest(file=path.name):
                 asset = self.upload(path)
                 prepared = self.wait_materials(asset["id"])
-                self.assertEqual([prepared[k] for k in materials.KINDS], ["ready", "ready", "ready"], prepared)
+                self.assertEqual([prepared[k] for k in materials.MEDIA_KINDS], ["ready", "ready", "ready"], prepared)
                 proxy = materials.material_path(self.pid, asset["id"], "proxy")
                 info = media.probe(proxy)
                 self.assertLess(abs(info["duration"] - asset["duration"]), 0.04, (info["duration"], asset["duration"]))
@@ -338,8 +338,8 @@ class EditingTests(unittest.TestCase):
         self.assertIn("\\Nlinea", clean)
         highlight = captions.ass(cues, captions.CaptionStyle(template="highlight", position="top", color="#ffcc00"), 1080, 1920)
         self.assertIn("BorderStyle", highlight)
-        self.assertIn("Style: Default,DejaVu Sans", highlight)
-        self.assertRegex(highlight, r",3,\d+,0,8,24,24,\d+,1")
+        self.assertIn("Style: Default,Instrument Sans", highlight)
+        self.assertRegex(highlight, r",3,\d+,0,8,64,64,\d+,1")
         self.assertIn("&H0000CCFF".upper(), highlight)
         word = captions.ass(cues, captions.CaptionStyle(template="word"), 1080, 1920)
         self.assertIn("\\kf40}Palabra", word)
@@ -394,7 +394,8 @@ class EditingTests(unittest.TestCase):
             changes = [c for c in self.client.get(self.base + "/changes?after=0").json()["changes"] if c["tool"] == "captions"]
             self.assertGreaterEqual(len(changes), 2)
             self.assertTrue(all(c["group"] == "captions-1" and c["actor"] == "agent" for c in changes))
-            self.assertTrue(all(step["type"] == "caption_add" for c in changes for step in c["steps"]), [c["steps"] for c in changes])
+            self.assertEqual([step["type"] for c in changes for step in c["steps"]], ["setting", "caption_add", "caption_add"])
+            self.assertEqual(storage.read(self.pid)["settings"]["subtitles"], "original", "ponerlos es verlos también al exportar")
             # Corregir uno a mano; al repetir, manda lo corregido y no se duplica.
             p = storage.read(self.pid)
             fixed = [{**s, "text": "Hola mundo corregido", "edited": True} if i == 0 else s for i, s in enumerate(subtitles)]
@@ -411,13 +412,9 @@ class EditingTests(unittest.TestCase):
         asset = self.upload(make_video(Path(self.fixture_dir.name) / "sinmodelo.mp4", "testsrc=s=160x90:r=25:d=2", "sine=440:duration=2"))
         self.plan([{"asset_id": asset["id"], "start": 0, "end": 2}])
         with patch.object(captions, "TRANSCRIBER", None):
-            job = self.client.post(self.base + "/captions", json={"language": "es"}).json()
-            deadline = time.monotonic() + 20
-            while job["status"] in ("queued", "running") and time.monotonic() < deadline:
-                time.sleep(.05)
-                job = self.client.get(f"{self.base}/jobs/{job['id']}").json()
-        self.assertEqual(job["status"], "error")
-        self.assertIn("no está disponible", job["message"])
+            refused = self.client.post(self.base + "/captions", json={"language": "es"})
+        self.assertEqual(refused.status_code, 400)
+        self.assertIn("no están disponibles", refused.json()["detail"])
         self.assertIsNone(storage.read(self.pid)["plan"].get("subtitles"))
         # Un archivo sin voz no devuelve frases inventadas.
         fake = type("Silencioso", (captions.Transcriber,), {"name": "silencio", "available": lambda self: True,

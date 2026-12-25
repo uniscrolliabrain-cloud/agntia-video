@@ -21,4 +21,4 @@ Se utiliza como ejecutable externo. Su licencia y las de los códecs dependen de
 
 - **faster-whisper 1.1.1** (extra `whisper`): licencia MIT. Implementacion CTranslate2 de Whisper para transcribir en local con tiempos por palabra.
 - **Modelo Systran/faster-whisper-small**: convertido de Whisper (OpenAI), licencia MIT. Se descarga solo al construir la imagen (`/app/models/faster-whisper-small`) y se usa en CPU con `compute_type="int8"`.
-- **DejaVu Sans** (`fonts-dejavu-core`, licencia Bitstream Vera / DejaVu): fuente de los subtitulos en la exportacion ASS y en la imagen del motor. El panel usa la misma familia.
+- **Instrument Sans** (`agntia/resources/fonts`, SIL Open Font License 1.1, texto completo en `OFL.txt`): fuente de títulos y subtítulos. Son los subconjuntos latinos de `@fontsource/instrument-sans` unidos en un archivo por grosor; el panel de Agentia Code usa la misma familia, así lo exportado se parece a lo que se ve.

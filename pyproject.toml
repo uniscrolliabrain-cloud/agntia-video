@@ -16,7 +16,7 @@ dev = ["pytest>=8,<10", "playwright>=1.49,<2"]
 whisper = ["faster-whisper==1.1.1"]
 
 [tool.setuptools.package-data]
-agntia = ["static/*", "resources/*"]
+agntia = ["static/*", "resources/*", "resources/fonts/*"]
 
 [tool.setuptools.packages.find]
 include = ["agntia*"]

@@ -143,3 +143,61 @@ def project_subtitles(plan: Any, subtitles: list[Any]) -> list[dict]:
             })
         cursor += length
     return sorted(cues, key=lambda cue: (cue["start"], cue["end"]))
+
+
+def cut_segment(segment: dict, left: float, right: float) -> dict:
+    """Trozo [left, right] de un corte, en segundos del montaje. Unica forma de partir un corte.
+
+    La voz separada avanza igual, el zoom sigue por donde iba y cada fundido se
+    queda en el extremo que le corresponde.
+    """
+    speed, length = segment_speed(segment), segment_length(segment)
+    piece = {**segment, "start": round(float(segment["start"]) + left * speed, 6),
+             "end": round(float(segment["start"]) + right * speed, 6)}
+    if segment.get("audio_id"):
+        base = segment.get("audio_start")
+        piece["audio_start"] = round((float(segment["start"]) if base is None else float(base)) + left * speed, 6)
+    zoom = segment.get("zoom")
+    if zoom and length > EPS:
+        step = (zoom["end"] - zoom["start"]) / length
+        piece["zoom"] = {**zoom, "start": round(zoom["start"] + step * left, 6), "end": round(zoom["start"] + step * right, 6)}
+    if left > EPS and segment.get("fade_in"):
+        piece["fade_in"] = 0.0
+    if right < length - EPS and segment.get("fade_out"):
+        piece["fade_out"] = 0.0
+    return piece
+
+
+def follow_overlays(before: Any, after: Any) -> list[dict]:
+    """Titulos e imagenes siguen a lo que tenian debajo cuando cambian los cortes."""
+    result = []
+    segments = _get(before, "segments", []) or []
+    for overlay in _get(before, "overlays", None) or []:
+        item = dict(overlay) if isinstance(overlay, dict) else overlay.model_dump()
+        pieces, cursor = [], 0.0
+        for segment in segments:
+            length, speed = segment_length(segment), segment_speed(segment)
+            left, right = max(item["start"], cursor), min(item["end"], cursor + length)
+            if right - left > EPS:
+                begin = float(_get(segment, "start"))
+                pieces.append((_get(segment, "asset_id"), begin + (left - cursor) * speed, begin + (right - cursor) * speed))
+            cursor += length
+        found, cursor = [], 0.0
+        for segment in _get(after, "segments", []) or []:
+            length, speed, begin = segment_length(segment), segment_speed(segment), float(_get(segment, "start"))
+            for asset, left, right in pieces:
+                a, b = max(left, begin), min(right, float(_get(segment, "end")))
+                if asset == _get(segment, "asset_id") and b - a > EPS:
+                    found.append((cursor + (a - begin) / speed, cursor + (b - begin) / speed))
+            cursor += length
+        groups: list[list[float]] = []
+        for left, right in sorted(found):
+            if groups and left - groups[-1][1] <= 0.05:
+                groups[-1][1] = max(groups[-1][1], right)
+            else:
+                groups.append([left, right])
+        if groups:
+            left, right = max(groups, key=lambda group: group[1] - group[0])
+            if right - left >= 0.1:
+                result.append({**item, "start": round(left, 3), "end": round(right, 3)})
+    return result

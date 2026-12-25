@@ -50,7 +50,8 @@ def cancel(pid: str) -> list[str]:
     with LOCK:
         marked = []
         for job in JOBS.values():
-            if job["project_id"] == pid and job["status"] in ("queued", "running"):
+            # Las copias ligeras no se paran: sin ellas el panel no puede enseñar el vídeo.
+            if job["project_id"] == pid and job.get("lane", "main") == "main" and job["status"] in ("queued", "running"):
                 CANCELLED.add(job["id"])
                 marked.append(job["id"])
         return marked

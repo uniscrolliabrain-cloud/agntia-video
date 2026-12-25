@@ -70,9 +70,11 @@ def without_silences(project: dict, threshold: float, minimum: float, padding: f
             cursor = max(cursor, right)
         if limit - cursor >= 0.15:
             keep.append((cursor, limit))
-        removed += segment["end"] - segment["start"] - sum(b - a for a, b in keep)
+        removed += (segment["end"] - segment["start"] - sum(b - a for a, b in keep)) / timing.segment_speed(segment)
         for a, b in keep:
-            piece = {**segment, "start": round(a + offset, 3), "end": round(b + offset, 3)}
+            speed = timing.segment_speed(segment)
+            piece = timing.cut_segment(segment, (a - begin) / speed, (b - begin) / speed)
+            piece.update(start=round(a + offset, 3), end=round(b + offset, 3))
             if segment.get("audio_id"):
                 piece["audio_start"] = round(a, 3)
             result.append(piece)
@@ -91,6 +93,9 @@ def without_silences(project: dict, threshold: float, minimum: float, padding: f
             "captions": None if subtitles is not None else project["plan"].get("captions")}
     if subtitles is not None:
         kept["subtitles"] = subtitles
+    if project["plan"].get("overlays"):
+        before = project["plan"] if project["plan"]["segments"] else {**project["plan"], "segments": segments}
+        kept["overlays"] = timing.follow_overlays(before, {"segments": result})
     return validate_plan(Plan.model_validate({"segments": result, **kept}), project["assets"]), removed
 
 
@@ -215,7 +220,7 @@ def snap_to_beats(project: dict, tolerance: float, minimum: float) -> tuple[Plan
         if segment.audio_id:
             begin = segment.audio_start if segment.audio_start is not None else segment.start
             capacity = min(capacity, index[segment.audio_id]["duration"] - begin)
-        capacities.append(capacity)
+        capacities.append(capacity / timing.segment_speed(segment))
     changed = 0
     for i in range(1, len(boundaries)-1):
         # Keep source IN points fixed. Only OUT points change; episode duration and clips stay put.
@@ -227,5 +232,5 @@ def snap_to_beats(project: dict, tolerance: float, minimum: float) -> tuple[Plan
                     changed += 1
                 break
     for i, segment in enumerate(plan.segments):
-        segment.end = segment.start + boundaries[i+1] - boundaries[i]
+        segment.end = segment.start + (boundaries[i+1] - boundaries[i]) * timing.segment_speed(segment)
     return validate_plan(plan, project["assets"]), changed

@@ -13,8 +13,9 @@ from pathlib import Path
 
 from . import media, storage
 
-KINDS = ("proxy", "wave", "strip")
-NAMES = {"proxy": "proxy.mp4", "wave": "wave.bin", "strip": "strip.jpg"}
+KINDS = ("proxy", "wave", "strip", "image")
+MEDIA_KINDS = KINDS[:3]
+NAMES = {"proxy": "proxy.mp4", "wave": "wave.bin", "strip": "strip.jpg", "image": "image.png"}
 PROXY_HEIGHT = 480
 WAVE_RATE = 50
 STRIP_MAX_SIDE = 160
@@ -34,7 +35,7 @@ def material_path(pid: str, aid: str, kind: str) -> Path:
 def _ffmpeg(args: list[str]) -> list[str]:
     # Prioridad baja y un solo hilo: nunca compite con una exportación.
     prefix = ["nice", "-n", "10"] if shutil.which("nice") else []
-    return prefix + args + ["-threads", "1", "-filter_threads", "1", "-filter_complex_threads", "1"]
+    return prefix + args[:-1] + ["-threads", "1", "-filter_threads", "1", "-filter_complex_threads", "1"] + args[-1:]
 
 
 def make_proxy(pid: str, asset: dict, target: Path) -> None:
@@ -134,6 +135,22 @@ def make_strip(pid: str, asset: dict, target: Path) -> dict:
     return layout
 
 
+def make_image(pid: str, asset: dict, target: Path) -> None:
+    """Una imagen subida, reducida y con su transparencia."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temp = target.with_name("image.tmp.png")
+    try:
+        media.run(_ffmpeg(["ffmpeg", "-nostdin", "-v", "error", "-y", "-i", str(storage.asset_path(pid, asset)),
+                           "-vf", "scale='min(1080,iw)':'min(1080,ih)':force_original_aspect_ratio=decrease,format=rgba", "-frames:v", "1", str(temp)]), timeout=120)
+        temp.replace(target)
+    finally:
+        temp.unlink(missing_ok=True)
+
+
+def pending_for(asset: dict) -> dict:
+    return {"image": "pending"} if asset.get("is_image") else {kind: "pending" for kind in MEDIA_KINDS}
+
+
 def _save_status(pid: str, aid: str, prepared: dict) -> None:
     with storage.LOCK:
         project = storage.read(pid)
@@ -149,9 +166,10 @@ def prepare_asset(pid: str, aid: str, progress=lambda message: None) -> dict:
     asset = next((a for a in project["assets"] if a["id"] == aid), None)
     if not asset:
         return {}
-    prepared = {"proxy": "pending", "wave": "pending", "strip": "pending"}
+    prepared = pending_for(asset)
     errors: dict[str, str] = {}
-    for kind, maker in (("proxy", make_proxy), ("wave", make_wave), ("strip", make_strip)):
+    makers = {"wave": make_wave, "strip": make_strip, "proxy": make_proxy, "image": make_image}
+    for kind, maker in ((kind, maker) for kind, maker in makers.items() if kind in prepared):
         progress(f"Preparando {kind}")
         try:
             target = material_path(pid, aid, kind)
@@ -164,9 +182,9 @@ def prepare_asset(pid: str, aid: str, progress=lambda message: None) -> dict:
         except Exception as exc:  # un fallo aquí no impide editar
             prepared[kind] = "error"
             errors[kind] = str(exc)[:300]
-    if errors:
-        prepared["errors"] = errors
-    _save_status(pid, aid, prepared)
+            prepared["errors"] = errors
+        # Cada pieza se ve en cuanto está: no se espera a la última.
+        _save_status(pid, aid, dict(prepared))
     return prepared
 
 
@@ -184,18 +202,18 @@ def ensure(pid: str, project: dict) -> None:
     for asset in project.get("assets", []):
         prepared = asset.get("prepared")
         if not isinstance(prepared, dict):
-            asset["prepared"] = {"proxy": "pending", "wave": "pending", "strip": "pending"}
+            asset["prepared"] = pending_for(asset)
             changed = True
             pending.append(asset["id"])
             continue
-        states = [prepared.get(kind) for kind in KINDS]
+        states = [prepared.get(kind) for kind in pending_for(asset)]
         if any(state == "pending" for state in states):
             pending.append(asset["id"])
     if changed:
         with storage.LOCK:
             current = storage.read(pid)
             for asset in current["assets"]:
-                asset.setdefault("prepared", {"proxy": "pending", "wave": "pending", "strip": "pending"})
+                asset.setdefault("prepared", pending_for(asset))
             storage.write(current)
     for aid in pending:
         if not jobs.find_active(pid, f"materials:{aid}"):

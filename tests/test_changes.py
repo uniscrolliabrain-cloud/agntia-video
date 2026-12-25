@@ -17,8 +17,8 @@ def state(segments, settings=None, captions=None, subtitles=None, clips=None):
     return {"plan": plan, "settings": settings or SETTINGS}
 
 
-def roundtrip(before, after):
-    made = changes.steps(before, after)
+def roundtrip(before, after, tool="edit"):
+    made = changes.steps(before, after, tool)
     assert changes.apply(before, made) == after, (before, after, made)
     return made
 
@@ -27,7 +27,7 @@ class StepTests(unittest.TestCase):
     def test_silence_gap_is_removed_left_to_right(self):
         before = state([{"asset_id": "a", "start": 0, "end": 9}])
         after = state([{"asset_id": "a", "start": 0, "end": 3.12}, {"asset_id": "a", "start": 5.88, "end": 9}])
-        made = roundtrip(before, after)
+        made = roundtrip(before, after, "remove_silences")
         self.assertEqual([s["type"] for s in made], ["remove"])
         self.assertAlmostEqual(made[0]["at"], 3.12, places=2)
         self.assertAlmostEqual(made[0]["duration"], 2.76, places=2)

@@ -19,9 +19,14 @@ MAX_LINE_CHARS = 42
 PAUSE_SECONDS = 0.35
 MIN_DURATION = 0.5
 DEFAULT_LANGUAGE = "es"
+FONT = "Instrument Sans"
+FONTS = Path(__file__).parent / "resources" / "fonts"
 MODEL_NAME = "faster-whisper-small-int8"
 MODEL_DIR = Path(os.getenv("AGNTIA_WHISPER_MODEL_DIR") or (Path(__file__).resolve().parent.parent / "models" / "faster-whisper-small"))
 PUNCTUATION = (".", "!", "?", "…", ",", ";", ":", "。")
+
+
+UNAVAILABLE = "Los subtítulos automáticos no están disponibles en este servidor: falta el modelo de transcripción."
 
 
 class Transcriber:
@@ -31,7 +36,7 @@ class Transcriber:
         return False
 
     def transcribe(self, path: Path, language: str, on_block: Callable[[dict], None], cancelled: Callable[[], bool]) -> None:
-        raise ValueError("La transcripción no está disponible en este servidor: falta el modelo local.")
+        raise ValueError(UNAVAILABLE)
 
 
 class FasterWhisperTranscriber(Transcriber):
@@ -52,10 +57,10 @@ class FasterWhisperTranscriber(Transcriber):
 
     def transcribe(self, path: Path, language: str, on_block: Callable[[dict], None], cancelled: Callable[[], bool]) -> None:
         if not self.available():
-            raise ValueError("La transcripción no está disponible en este servidor: instala el extra whisper y el modelo small incluido en la imagen.")
+            raise ValueError(UNAVAILABLE)
         from faster_whisper import WhisperModel
-        model = WhisperModel(str(MODEL_DIR), device="cpu", compute_type="int8")
-        segments, _info = model.transcribe(str(path), language=language or DEFAULT_LANGUAGE, vad_filter=True, word_timestamps=True)
+        model = WhisperModel(str(MODEL_DIR), device="cpu", compute_type="int8", cpu_threads=2)
+        segments, _info = model.transcribe(str(path), language=None if language == "auto" else language, vad_filter=True, word_timestamps=True)
         for segment in segments:
             if cancelled():
                 raise ValueError("Cancelado")
@@ -217,7 +222,7 @@ def ass_time(seconds: float) -> str:
     return f"{hours}:{minutes:02d}:{secs:02d}.{centis:02d}"
 
 
-def ass(cues: list[dict], style: CaptionStyle, width: int, height: int, font: str = "DejaVu Sans") -> str:
+def ass(cues: list[dict], style: CaptionStyle, width: int, height: int, font: str = FONT) -> str:
     """ASS con las tres plantillas: Limpia, Destacada (caja) y Palabra a palabra."""
     scale = height / 1080.0
     size = max(12, int(round(style.size * scale)))
@@ -232,9 +237,9 @@ def ass(cues: list[dict], style: CaptionStyle, width: int, height: int, font: st
         border_style, outline, shadow, primary, secondary, outline_color, back_color, bold = 1, max(2, int(round(size * 0.055))), 1, color, color, "&H00000000", "&H99000000", 0
     header = [
         "[Script Info]", "ScriptType: v4.00+", f"PlayResX: {width}", f"PlayResY: {height}",
-        "WrapStyle: 2", "ScaledBorderAndShadow: yes", "", "[V4+ Styles]",
+        "WrapStyle: 0", "ScaledBorderAndShadow: yes", "", "[V4+ Styles]",
         "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
-        f"Style: Default,{font},{size},{primary},{secondary},{outline_color},{back_color},{bold},0,0,0,100,100,0,0,{border_style},{outline},{shadow},{align},24,24,{margin_v},1",
+        f"Style: Default,{font},{size},{primary},{secondary},{outline_color},{back_color},{bold},0,0,0,100,100,0,0,{border_style},{outline},{shadow},{align},{int(width * 0.06)},{int(width * 0.06)},{margin_v},1",
         "", "[Events]", "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text", "",
     ]
     rows = []
@@ -256,6 +261,22 @@ def ass(cues: list[dict], style: CaptionStyle, width: int, height: int, font: st
             text = ass_escape(cue["text"])
         rows.append(f"Dialogue: 0,{ass_time(start)},{ass_time(end)},Default,,0,0,0,,{text}")
     return "\n".join(header + rows) + "\n"
+
+
+def titles_ass(overlays: list, width: int, height: int) -> str:
+    """Títulos del montaje. x e y son el centro del texto, igual que en el panel."""
+    head = "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding"
+    margin = int(width * 0.05)
+    styles, rows = [], []
+    for number, item in enumerate(overlays):
+        size = max(10, round(item.size * height / 1080))
+        border, outline, line = (3, round(size * 0.22), "&H3314100D") if item.box else (1, max(1, round(size * 0.05)), "&H00000000")
+        color = ass_color(item.color)
+        styles.append(f"Style: T{number},{FONT},{size},{color},{color},{line},{line},-1,0,0,0,100,100,0,0,{border},{outline},0,5,{margin},{margin},0,1")
+        fade = "\\fad(250,250)" if item.fade else ""
+        rows.append(f"Dialogue: 0,{ass_time(item.start)},{ass_time(item.end)},T{number},,0,0,0,,{{\\pos({round(item.x * width)},{round(item.y * height)}){fade}}}{ass_escape(item.text)}")
+    return "\n".join(["[Script Info]", "ScriptType: v4.00+", f"PlayResX: {width}", f"PlayResY: {height}", "WrapStyle: 0", "ScaledBorderAndShadow: yes", "",
+                      "[V4+ Styles]", head, *styles, "", "[Events]", "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text", *rows]) + "\n"
 
 
 
@@ -288,6 +309,9 @@ def place_blocks(pid: str, asset_id: str, blocks: list[dict], group: str, actor:
             return 0
         existing.sort(key=lambda item: (item["start"], item["end"]))
         plan["subtitles"] = existing
+        # Ponerlos es quererlos ver: también en el vídeo exportado.
+        if project["settings"]["subtitles"] == "off":
+            project["settings"]["subtitles"] = "original"
         validate_plan(Plan.model_validate(plan), project["assets"])
         project["revision"] += 1
         storage.record(project, before_plan, before_settings, actor=actor, tool=tool or "captions", group=group)
@@ -308,7 +332,7 @@ def transcribe_project(pid: str, asset_id: str, language: str, group: str | None
     language = language or DEFAULT_LANGUAGE
     transcriber = active()
     if not transcriber.available():
-        raise ValueError("La transcripción no está disponible en este servidor: instala el extra whisper y el modelo small. El agente debe decirlo y no inventar texto.")
+        raise ValueError(UNAVAILABLE)
     started = time.monotonic()
     run_group = group or uuid.uuid4().hex
     blocks = cached(asset["sha256"], language)
@@ -320,7 +344,6 @@ def transcribe_project(pid: str, asset_id: str, language: str, group: str | None
         def on_block(block: dict):
             nonlocal added
             collected.append(block)
-            save_cache(asset["sha256"], language, collected)
             added += place_blocks(pid, asset_id, [block], run_group, actor, tool)
 
         transcriber.transcribe(storage.asset_path(pid, asset), language, on_block, jobs.cancelled)

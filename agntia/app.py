@@ -18,7 +18,7 @@ from pydantic import Field
 
 import re
 
-from . import audio, captions as caption_tools, jobs, materials, media, providers, storage
+from . import audio, captions as caption_tools, jobs, materials, media, providers, storage, timing
 from .models import Plan, Settings, StrictModel, captions_to_subtitles, slice_plan, validate_plan, validate_settings
 
 app = FastAPI(title="Agntia-video", version="0.4.0")
@@ -98,7 +98,7 @@ def login(data: Login, request: Request):
 
 @app.get("/api/status")
 def status():
-    return {"providers": providers.available(), "ffmpeg": bool(shutil.which("ffmpeg") and shutil.which("ffprobe")), "audio": audio.capabilities(), "inbox": str(storage.INBOX)}
+    return {"providers": providers.available(), "live_editor": 2, "captions": caption_tools.active().available(), "ffmpeg": bool(shutil.which("ffmpeg") and shutil.which("ffprobe")), "audio": audio.capabilities(), "inbox": str(storage.INBOX)}
 
 
 @app.get("/api/openapi.json", include_in_schema=False)
@@ -139,7 +139,9 @@ class ProjectEdit(StrictModel):
 
 
 def with_bound_captions(current: dict, incoming: dict) -> dict:
-    """Un montaje antiguo con captions pasa a subtitles ligados al archivo sin perder texto."""
+    """Lo que va ligado al montaje no se pierde ni se descoloca al cambiar los cortes."""
+    if incoming["segments"] != current["segments"] and incoming["overlays"] == current["overlays"]:
+        incoming = {**incoming, "overlays": timing.follow_overlays(current, incoming)}
     if (current.get("subtitles") is None and incoming.get("subtitles") is None
             and current.get("captions") and incoming.get("captions") is None):
         converted = captions_to_subtitles(Plan.model_validate(current))
@@ -221,8 +223,8 @@ def register(pid: str, path: Path, name: str):
                 path.unlink()
                 return existing
             asset = {"id": uuid.uuid4().hex, "name": name, "stored_name": path.name, "sha256": sha,
-                     "role": "dialogue" if metadata["has_audio"] else "broll", **metadata,
-                     "prepared": {"proxy": "pending", "wave": "pending", "strip": "pending"}}
+                     "role": "image" if metadata.get("is_image") else "dialogue" if metadata["has_audio"] else "broll", **metadata,
+                     "prepared": materials.pending_for(metadata)}
             p["assets"].append(asset)
             p["revision"] += 1
             storage.write(p)
@@ -240,7 +242,7 @@ def upload(pid: str, file: UploadFile = File(...)):
     name = (file.filename or "archivo").replace("\\", "/").split("/")[-1]
     suffix = Path(name).suffix.lower()
     if suffix not in media.EXTENSIONS:
-        raise ValueError("Formato no admitido. Usa vídeo o audio (MP4, MOV, WAV, MP3…).")
+        raise ValueError("Formato no admitido. Usa vídeo, audio o una imagen (MP4, MOV, WAV, MP3, PNG, JPG…).")
     directory = storage.project_dir(pid) / "media"
     directory.mkdir(parents=True, exist_ok=True)
     path = directory / f"{uuid.uuid4().hex}{suffix}"
@@ -302,7 +304,7 @@ def start_upload(pid: str, data: NewUpload):
     """Upload in pieces: a phone that loses the connection continues where it was."""
     name = data.name.replace("\\", "/").split("/")[-1]
     if Path(name).suffix.lower() not in media.EXTENSIONS:
-        raise ValueError("Formato no admitido. Usa vídeo o audio (MP4, MOV, WAV, MP3…).")
+        raise ValueError("Formato no admitido. Usa vídeo, audio o una imagen (MP4, MOV, WAV, MP3, PNG, JPG…).")
     if data.size > float(os.getenv("AGNTIA_MAX_UPLOAD_GB", "10")) * 1024 ** 3:
         raise ValueError("El archivo supera AGNTIA_MAX_UPLOAD_GB")
     uid = uuid.uuid4().hex
@@ -403,11 +405,11 @@ def live(pid: str):
     materials.ensure(pid, p)
     p = storage.read(pid)
     return {"project": {k: v for k, v in p.items() if k not in ("messages", "beat_undo", "changes")},
-            "can_undo": storage.can_undo(pid), "jobs": jobs.list_jobs(pid)[:12]}
+            "captions_ready": caption_tools.active().available(), "can_undo": storage.can_undo(pid), "jobs": jobs.list_jobs(pid)[:12]}
 
 
 class AssetRole(StrictModel):
-    role: Literal["dialogue", "avatar", "broll", "audio", "music"]
+    role: Literal["dialogue", "avatar", "broll", "audio", "music", "image"]
 
 
 @app.patch("/api/projects/{pid}/assets/{aid}")
@@ -450,7 +452,7 @@ def analyze(pid: str):
         raise ValueError("Carga archivos antes de analizar")
     def work(progress):
         for asset in p["assets"]:
-            if asset["role"] == "music" or asset["id"] == p["settings"]["music"]["asset_id"]:
+            if asset.get("is_image") or asset["role"] == "music" or asset["id"] == p["settings"]["music"]["asset_id"]:
                 continue
             analysis = providers.analyze(p, asset, progress)
             with storage.LOCK:
@@ -485,17 +487,19 @@ class BeatSnapRequest(StrictModel):
 
 
 @app.post("/api/projects/{pid}/snap-beats")
-def snap_music_beats(pid: str, data: BeatSnapRequest):
+def snap_music_beats(pid: str, data: BeatSnapRequest, request: Request):
+    group, actor, tool = change_meta(request)
     with storage.LOCK:
         p = storage.read(pid)
         if p["revision"] != data.revision:
             raise HTTPException(409, "El proyecto ha cambiado. Recárgalo antes de ajustar los beats.")
         plan, changed = audio.snap_to_beats(p, data.tolerance, data.minimum)
         if changed:
-            storage.remember(p)
-            p["beat_undo"] = {"before": copy.deepcopy(p["plan"]), "after": plan.model_dump()}
+            before = copy.deepcopy(p["plan"])
             p["plan"] = plan.model_dump()
+            p["beat_undo"] = {"before": before, "after": copy.deepcopy(p["plan"])}
             p["revision"] += 1
+            storage.record(p, before, p["settings"], actor=actor, tool=tool if tool != "edit" else "match_beats", group=group)
             storage.write(p)
     return {"project": p, "changed": changed}
 
@@ -509,11 +513,14 @@ def undo_music_beats(pid: str, data: UndoBeatsRequest):
     with storage.LOCK:
         p = storage.read(pid)
         undo = p.get("beat_undo")
-        if data.revision != p["revision"] or not undo or undo["after"] != p["plan"]:
+        same = undo and Plan.model_validate(undo["after"]).model_dump() == p["plan"]
+        if data.revision != p["revision"] or not same:
             raise HTTPException(409, "El montaje cambió o no hay un ajuste de beats que deshacer")
-        p["plan"] = undo["before"]
+        before = p["plan"]
+        p["plan"] = Plan.model_validate(undo["before"]).model_dump()
         p.pop("beat_undo")
         p["revision"] += 1
+        storage.record(p, before, p["settings"], tool="undo_beats")
         storage.write(p)
     return p
 
@@ -535,10 +542,12 @@ def chat(pid: str, data: ChatMessage):
             if p["revision"] != snapshot["revision"]:
                 raise ValueError("El proyecto cambió durante la respuesta. Envía tu indicación de nuevo.")
             p["briefing"] = answer["briefing"]
+            before = copy.deepcopy(p["plan"])
             if answer.get("plan") is not None:
-                p["plan"] = answer["plan"]
+                p["plan"] = with_bound_captions(before, Plan.model_validate(answer["plan"]).model_dump())
             p["messages"] += [{"role": "user", "content": data.message}, {"role": "assistant", "content": answer["reply"]}]
             p["revision"] += 1
+            storage.record(p, before, p["settings"], actor="agent", tool="chat")
             storage.write(p)
         return {"reply": answer["reply"]}
     return jobs.submit(pid, "chat", work)
@@ -566,7 +575,7 @@ def render(pid: str, data: RenderRequest):
             language = p["settings"]["subtitles"]
             if language != "off":
                 cues = media.timeline_cues(p, variant)
-                if not cues and variant.captions != []:
+                if not cues and variant.captions != [] and variant.subtitles is None:
                     raise ValueError("No hay transcripción para subtitular. Analiza los audios o selecciona sin subtítulos.")
                 if cues and language != "original":
                     cues = providers.translate(cues, language)
@@ -654,10 +663,12 @@ def asset_preview(pid: str, aid: str, kind: str, request: Request):
     asset = next((a for a in p["assets"] if a["id"] == aid), None)
     if not asset:
         raise HTTPException(404, "Archivo no encontrado")
+    if kind == "image" and not asset.get("is_image"):
+        raise HTTPException(404, "Material no encontrado")
     path = materials.material_path(pid, aid, kind)
     if not path.is_file() or (asset.get("prepared", {}).get(kind) != "ready"):
         raise HTTPException(404, "Material no preparado")
-    return ranged_file(path, {"proxy": "video/mp4", "wave": "application/octet-stream", "strip": "image/jpeg"}[kind], request)
+    return ranged_file(path, {"proxy": "video/mp4", "wave": "application/octet-stream", "strip": "image/jpeg", "image": "image/png"}[kind], request)
 
 
 @app.get("/api/projects/{pid}/changes")
@@ -701,22 +712,25 @@ class CaptionRequest(StrictModel):
 @app.post("/api/projects/{pid}/captions")
 def make_captions(pid: str, data: CaptionRequest, request: Request):
     """Transcribe con tiempo por palabra y coloca subtitulos por tandas (cola principal)."""
-    group, actor, tool = change_meta(request)
+    group, actor, _ = change_meta(request)
     p = storage.read(pid)
     if data.asset:
         storage.identifier(data.asset)
         asset = next((a for a in p["assets"] if a["id"] == data.asset), None)
     else:
-        order = [s["asset_id"] for s in p["plan"].get("segments", [])]
-        candidates = sorted(p["assets"], key=lambda a: order.index(a["id"]) if a["id"] in order else 999)
-        asset = next((a for a in candidates if a["has_audio"] and a["role"] != "music"), None)
-    if not asset or not asset["has_audio"]:
+        asset = None
+    # Sin archivo concreto: todas las voces que suenan en el montaje, por orden.
+    used = [asset["id"]] if asset else list(dict.fromkeys(s["audio_id"] or s["asset_id"] for s in p["plan"]["segments"]))
+    voices = [a["id"] for aid in used for a in p["assets"] if a["id"] == aid and a["has_audio"] and a["role"] != "music"]
+    if not voices:
         raise ValueError("No hay ningún archivo con voz para transcribir")
-    language = "es" if data.language == "auto" else data.language
-    asset_id = asset["id"]
+    if not caption_tools.active().available():
+        raise ValueError(caption_tools.UNAVAILABLE)
+    run_group = group or uuid.uuid4().hex
 
     def work(progress):
-        return caption_tools.transcribe_project(pid, asset_id, language, group, actor, tool, progress)
+        results = [caption_tools.transcribe_project(pid, aid, data.language, run_group, actor, "captions", progress) for aid in voices]
+        return {**results[-1], "added": sum(r["added"] for r in results), "blocks": sum(r["blocks"] for r in results)}
 
     return jobs.submit(pid, "captions", work)
 

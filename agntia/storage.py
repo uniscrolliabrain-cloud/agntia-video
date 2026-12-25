@@ -11,7 +11,7 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-from .models import Settings
+from .models import Plan, Settings
 
 load_dotenv()
 DATA = Path(os.getenv("AGNTIA_DATA_DIR", "./data")).resolve()
@@ -41,6 +41,8 @@ def read(pid: str) -> dict:
     with LOCK:
         project = json.loads((project_dir(pid) / "project.json").read_text(encoding="utf-8"))
         project["settings"] = Settings.model_validate(project["settings"]).model_dump()
+        # Un montaje antiguo gana aquí los campos nuevos: así compararlo no da cambios falsos.
+        project["plan"] = Plan.model_validate(project["plan"]).model_dump()
         project.setdefault("changes", [])
         project.setdefault("change_seq", 0)
         project.setdefault("seen_groups", [])
@@ -61,11 +63,6 @@ HISTORY = 20
 CHANGES = 50
 
 
-def remember(project: dict):
-    """Compatibilidad con llamadas antiguas: ahora el registro vive en project.json."""
-    return None
-
-
 def undo(pid: str) -> dict | None:
     """Deshace el último cambio guardado. Los montajes antiguos usan history.json."""
     with LOCK:
@@ -73,6 +70,9 @@ def undo(pid: str) -> dict | None:
         changes = project.get("changes") or []
         if changes:
             change = changes.pop()
+            # Los subtítulos entran por tandas: para la persona son un solo cambio.
+            while change["before"] is None and changes:
+                change = changes.pop()
             project["changes"] = changes
             project["plan"] = copy.deepcopy(change["before"]["plan"])
             project["settings"] = Settings.model_validate(change["before"]["settings"]).model_dump()
@@ -123,9 +123,19 @@ def record(project: dict, before_plan: dict, before_settings: dict, *, actor: st
         "after_revision": project["revision"],
         "before": before,
         "after": after,
-        "steps": steps(before, after),
+        "steps": steps(before, after, tool),
     }
-    project["changes"] = ((project.get("changes") or []) + [change])[-CHANGES:]
+    changes = project.get("changes") or []
+    if changes and tool == "captions" and changes[-1]["tool"] == tool and changes[-1]["group"] == change["group"]:
+        # Tanda siguiente del mismo encargo: basta el principio de la primera y el final de la última.
+        changes[-1]["after"] = None
+        change["before"] = None
+    changes.append(change)
+    while len(changes) > CHANGES:
+        first = changes.pop(0)
+        if changes[0]["before"] is None:
+            changes[0]["before"] = first["before"]
+    project["changes"] = changes
     return change
 
 
