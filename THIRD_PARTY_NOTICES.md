@@ -16,3 +16,9 @@ El modelo tiene su propia licencia y no queda relicenciado como MIT. El código 
 ## FFmpeg
 
 Se utiliza como ejecutable externo. Su licencia y las de los códecs dependen de la compilación instalada. El Dockerfile instala el paquete FFmpeg de la distribución base. No se incorpora su código al paquete Python.
+
+## Subtitulos y transcripcion (opcional)
+
+- **faster-whisper 1.1.1** (extra `whisper`): licencia MIT. Implementacion CTranslate2 de Whisper para transcribir en local con tiempos por palabra.
+- **Modelo Systran/faster-whisper-small**: convertido de Whisper (OpenAI), licencia MIT. Se descarga solo al construir la imagen (`/app/models/faster-whisper-small`) y se usa en CPU con `compute_type="int8"`.
+- **DejaVu Sans** (`fonts-dejavu-core`, licencia Bitstream Vera / DejaVu): fuente de los subtitulos en la exportacion ASS y en la imagen del motor. El panel usa la misma familia.
