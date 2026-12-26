@@ -26,7 +26,7 @@ EMOJI_FONT = FONTS / "NotoEmoji.ttf"
 # glifos monocromos: libass no dibuja las tablas de color de Noto Color Emoji).
 EMOJI_WORDS = {
     "fuego": "🔥", "truco": "🎯", "secreto": "🤫", "facil": "✨", "fácil": "✨", "rapido": "⚡", "rápido": "⚡",
-    "importante": "❗", "atencion": "¡", "atención": "¡", "cuidado": "⚠️", "mejor": "💪", "gratis": "🤑",
+    "importante": "❗", "atencion": "❗", "atención": "❗", "cuidado": "⚠️", "mejor": "💪", "gratis": "🤑",
     "corazon": "❤️", "corazón": "❤️", "gracias": "🙏", "hola": "👋", "error": "❌", "nunca": "🚫", "siempre": "✅",
     "clave": "🔑", "dinero": "💰", "tiempo": "⏰", "casa": "🏠", "comida": "🍽️", "musica": "🎵", "música": "🎵",
     "video": "🎬", "vídeo": "🎬", "foto": "📸", "exito": "🚀", "éxito": "🚀", "idea": "💡",
