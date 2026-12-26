@@ -21,6 +21,26 @@ MIN_DURATION = 0.5
 DEFAULT_LANGUAGE = "es"
 FONT = "Instrument Sans"
 FONTS = Path(__file__).parent / "resources" / "fonts"
+EMOJI_FONT = FONTS / "NotoEmoji.ttf"
+# Emoji opcional: solo palabras claras, con fuente OFL incluida (subconjunto de Noto Emoji,
+# glifos monocromos: libass no dibuja las tablas de color de Noto Color Emoji).
+EMOJI_WORDS = {
+    "fuego": "🔥", "truco": "🎯", "secreto": "🤫", "facil": "✨", "fácil": "✨", "rapido": "⚡", "rápido": "⚡",
+    "importante": "❗", "atencion": "¡", "atención": "¡", "cuidado": "⚠️", "mejor": "💪", "gratis": "🤑",
+    "corazon": "❤️", "corazón": "❤️", "gracias": "🙏", "hola": "👋", "error": "❌", "nunca": "🚫", "siempre": "✅",
+    "clave": "🔑", "dinero": "💰", "tiempo": "⏰", "casa": "🏠", "comida": "🍽️", "musica": "🎵", "música": "🎵",
+    "video": "🎬", "vídeo": "🎬", "foto": "📸", "exito": "🚀", "éxito": "🚀", "idea": "💡",
+}
+
+
+def emoji_for(text: str) -> str:
+    """Un emoji por bloque, segun la primera palabra clara. Vacio si no hay fuente o no toca."""
+    if not EMOJI_FONT.is_file():
+        return ""
+    for token in re.findall(r"[a-záéíóúüñ]+", str(text).lower()):
+        if token in EMOJI_WORDS:
+            return EMOJI_WORDS[token]
+    return ""
 MODEL_NAME = "faster-whisper-small-int8"
 MODEL_DIR = Path(os.getenv("AGNTIA_WHISPER_MODEL_DIR") or (Path(__file__).resolve().parent.parent / "models" / "faster-whisper-small"))
 PUNCTUATION = (".", "!", "?", "…", ",", ";", ":", "。")
@@ -222,17 +242,34 @@ def ass_time(seconds: float) -> str:
     return f"{hours}:{minutes:02d}:{secs:02d}.{centis:02d}"
 
 
-def ass(cues: list[dict], style: CaptionStyle, width: int, height: int, font: str = FONT) -> str:
-    """ASS con las tres plantillas: Limpia, Destacada (caja) y Palabra a palabra."""
+def effective_position(style: CaptionStyle, width: int, height: int) -> str:
+    """auto elige arriba o abajo; el motor lo cambia entero si tapa una cara (nunca por frase)."""
+    if style.position != "auto":
+        return style.position
+    return "bottom"
+
+
+def _bold_word(text: str, size: int) -> str:
+    return "{\\fs%d\\b1}%s{\\fs%d\\b1}" % (max(10, round(size * 1.12)), text, size)
+
+
+def ass(cues: list[dict], style: CaptionStyle, width: int, height: int, font: str = FONT, position: str | None = None) -> str:
+    """ASS con cinco plantillas: Limpia, Destacada (caja), Palabra a palabra,
+    Rebotando (palabra que cambia de color, bloque con rebote y palabra clave) y Pop."""
     scale = height / 1080.0
     size = max(12, int(round(style.size * scale)))
-    align = {"bottom": 2, "middle": 5, "top": 8}[style.position]
-    margin_v = 0 if style.position == "middle" else int(round(height * (0.08 if style.position == "bottom" else 0.05)))
+    where = position or effective_position(style, width, height)
+    align = {"bottom": 2, "middle": 5, "top": 8}[where]
+    # En vertical, deja libre la franja que tapan Instagram y TikTok en los estilos nuevos.
+    safe = 0.16 if height > width and style.template in ("bounce", "pop") else 0.08
+    margin_v = 0 if where == "middle" else int(round(height * (safe if where == "bottom" else 0.05)))
     color = ass_color(style.color)
+    accent = ass_color(style.accent)
     if style.template == "highlight":
         border_style, outline, shadow, primary, secondary, outline_color, back_color, bold = 3, max(6, int(round(size * 0.28))), 0, color, color, "&H3314100D", "&H3314100D", -1
-    elif style.template == "word":
-        border_style, outline, shadow, primary, secondary, outline_color, back_color, bold = 1, max(2, int(round(size * 0.055))), 1, color, "&H00FFFFFF", "&H00000000", "&H99000000", -1
+    elif style.template in ("word", "bounce", "pop"):
+        # Karaoke: antes de decirlo sale en color base y al decirlo pasa al color de acento.
+        border_style, outline, shadow, primary, secondary, outline_color, back_color, bold = 1, max(2, int(round(size * 0.06))), 1, accent, color, "&H00000000", "&H99000000", -1
     else:
         border_style, outline, shadow, primary, secondary, outline_color, back_color, bold = 1, max(2, int(round(size * 0.055))), 1, color, color, "&H00000000", "&H99000000", -1
     header = [
@@ -247,18 +284,35 @@ def ass(cues: list[dict], style: CaptionStyle, width: int, height: int, font: st
         start, end = float(cue["start"]), float(cue["end"])
         if end <= start:
             continue
-        if style.template == "word" and cue.get("words"):
+        if style.template in ("word", "bounce", "pop") and cue.get("words"):
             pieces = []
             words = [word for word in cue["words"] if word.get("text")]
+            keyword = ""
+            if style.template == "bounce":
+                # Palabra clave: la mas larga que no sea una muletilla corta.
+                content = [w["text"] for w in words if len(re.sub(r"\W", "", w["text"])) >= 5]
+                keyword = max(content, key=len) if content else ""
             for index, word in enumerate(words):
                 until = words[index + 1]["start"] if index + 1 < len(words) else end
                 duration = max(0.01, min(end, float(until)) - float(word["start"]))
-                pieces.append(f"{{\\kf{max(1, int(round(duration * 100)))}}}{ass_escape(word['text'])} ")
+                shown = ass_escape(word["text"])
+                if keyword and word["text"] == keyword and style.template == "bounce":
+                    shown = _bold_word(shown, size)
+                pieces.append(f"{{\\kf{max(1, int(round(duration * 100)))}}}{shown} ")
             text = "".join(pieces).rstrip()
             if not text:
                 continue
+            if style.template in ("bounce", "pop"):
+                # Entrada con un rebote corto del bloque entero, no de cada palabra.
+                bounce = r"{\fad(60,80)\fscx86\fscy86\t(0,140,\fscx108\fscy108)\t(140,260,\fscx100\fscy100)}"
+                text = bounce + text
         else:
             text = ass_escape(cue["text"])
+        if style.emoji:
+            marker = emoji_for(cue.get("text", ""))
+            if marker:
+                # Fuente propia para el emoji: libass no hace fallback a otro archivo por su cuenta.
+                text = text + r" {\fnNoto Emoji}" + marker
         rows.append(f"Dialogue: 0,{ass_time(start)},{ass_time(end)},Default,,0,0,0,,{text}")
     return "\n".join(header + rows) + "\n"
 
