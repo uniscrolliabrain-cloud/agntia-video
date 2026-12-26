@@ -117,7 +117,9 @@ def voice_filter(settings: Settings, work: Path) -> str:
 
 
 def mix_filter(settings: Settings, duration: float, music: dict | None, timeline_start: float) -> str:
-    graph = ["[0:a]loudnorm=I=-16:TP=-1.5:LRA=11,aresample=48000,aformat=channel_layouts=stereo[voice]"]
+    # Los montajes nuevos van a -14 LUFS y -1 dBTP; los antiguos conservan su -16.
+    target, peak = (-16, -1.5) if settings.audio_profile == "legacy" else (-14, -1.0)
+    graph = [f"[0:a]loudnorm=I={target}:TP={peak}:LRA=11,aresample=48000,aformat=channel_layouts=stereo[voice]"]
     selected = settings.music
     offset = selected.start + timeline_start
     if music is None or selected.volume == 0 or (not selected.loop and offset >= music["duration"]):
@@ -131,11 +133,12 @@ def mix_filter(settings: Settings, duration: float, music: dict | None, timeline
     else:
         graph += ["[musicbase]anull[music]"]
     if selected.ducking:
+        # La musica sube en los huecos: el compresor la baja cuando hay voz y la deja subir cuando calla.
         graph += ["[voice]asplit=2[mainvoice][sidechain]", "[music][sidechain]sidechaincompress=threshold=0.025:ratio=8:attack=15:release=300[ducked]",
                   "[mainvoice][ducked]amix=inputs=2:duration=first:dropout_transition=0:normalize=0[mixed]"]
     else:
         graph += ["[voice][music]amix=inputs=2:duration=first:dropout_transition=0:normalize=0[mixed]"]
-    graph += ["[mixed]alimiter=limit=0.891:level=0:latency=1[outa]"]
+    graph += [f"[mixed]alimiter=limit={0.891 if settings.audio_profile == 'legacy' else 0.89}:level=0:latency=1[outa]"]
     return ";".join(graph)
 
 
