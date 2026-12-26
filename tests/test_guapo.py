@@ -2,6 +2,7 @@
 import json
 import os
 import stat
+import subprocess
 import time
 import unittest
 from pathlib import Path
@@ -324,6 +325,67 @@ class GuapoTests(unittest.TestCase):
         # La misma cuenta con el primer corte: no hay transicion entrante.
         self.assertEqual(timing.transition_seconds(loaded.segments[0]), 0.0)
         self.assertEqual(timing.transition_seconds(loaded.segments[1], loaded.segments[0]), 0.5)
+
+    def test_clean_speech_keeps_normal_sentences(self):
+        """Volver a decir «de la» no es un tropiezo, y «es verdad» no pierde su final."""
+        def words(text, step=0.3):
+            at, out = 0.0, []
+            for token in text.split():
+                if token == "|":
+                    at += 0.5
+                    continue
+                out.append({"text": token, "start": round(at, 2), "end": round(at + 0.25, 2)})
+                at += step
+            return out
+
+        def marked(text, level="normal"):
+            said = words(text)
+            plan = Plan.model_validate({"segments": [{"asset_id": "a" * 32, "start": 0, "end": 60}], "clips": [], "subtitles": [
+                {"id": "s1", "asset_id": "a" * 32, "start": 0, "end": 60, "text": "x", "words": said}]})
+            return [word["text"] for word in speech.propose({}, plan, level)["words"]]
+
+        for text in ("Hablé con Ana de la mudanza. | Hay una mesa de la cocina.", "Eso que dices es verdad. | Mañana seguimos.",
+                     "Quiero ir a casa. | Quiero ir a la playa.", "Lo hago como siempre | y ya está."):
+            for level in ("suave", "normal"):
+                self.assertEqual(marked(text, level), [], text)
+        self.assertEqual(marked("Yo quiero ir | yo quiero ir a la playa."), ["Yo", "quiero", "ir"])
+        self.assertEqual(marked("Bueno, | vamos a empezar."), ["Bueno,"])
+
+    def test_many_transitions_open_two_videos_at_a_time_and_keep_every_frame(self):
+        """Con todos los cortes abiertos a la vez, un minuto en 1080p agotaba la memoria del servidor."""
+        a = self.upload(self.make("m1.mp4", "color=c=0x0000ff:s=160x90:r=25", "sine=frequency=440:duration=8", 8))
+        b = self.upload(self.make("m2.mp4", "color=c=0xff0000:s=160x90:r=25", "sine=frequency=660:duration=8", 8))
+        kinds = [None, "mix", "slide", None, "zoom", "fade"]
+        segments = []
+        for n in range(12):
+            segment = {"asset_id": (a if n % 2 == 0 else b)["id"], "start": n * 0.3, "end": n * 0.3 + 1.13}
+            if n and kinds[n % 6]:
+                segment["transition"] = {"type": kinds[n % 6], "seconds": 0.35}
+            segments.append(segment)
+        p = self.client.get(self.base).json()
+        answer = self.client.patch(self.base, json={"revision": p["revision"], "plan": {"segments": segments, "clips": []}})
+        self.assertEqual(answer.status_code, 200, answer.text)
+        project = self.client.get(self.base).json()
+        plan, total = Plan.model_validate(project["plan"]), timing.plan_length(Plan.model_validate(project["plan"]))
+        opened, real = [], media.run
+
+        def watch(args, *rest, **options):
+            if args[0] == "ffmpeg" and "concat" not in args:
+                opened.append(sum(1 for at, value in enumerate(args) if value == "-i" and args[at - 1] != "-vn"))
+            return real(args, *rest, **options)
+
+        target = Path(self.fixture_dir.name) / "muchas.mp4"
+        with patch.object(media, "run", watch):
+            media.render(project, plan, target, preview=True, clip=False)
+        self.assertLessEqual(max(opened), 2)
+        frames = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v", "-count_frames", "-show_entries", "stream=nb_read_frames", "-of", "csv=p=0", str(target)], capture_output=True, text=True).stdout.strip()
+        self.assertLessEqual(abs(int(frames.strip(",")) - round(total * 25)), 1)
+        self.assertAlmostEqual(media.probe(target)["duration"], total, delta=0.08)
+        # Cada corte sale en su sitio: a mitad de su tramo propio se ve su color.
+        starts = timing.segment_starts(plan)
+        for n in (1, 6, 11):
+            raw = subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-ss", str(starts[n] + 0.56), "-i", str(target), "-frames:v", "1", "-vf", "scale=1:1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], capture_output=True).stdout
+            self.assertEqual(raw[0] > raw[2], n % 2 == 1, f"corte {n}")
 
     def test_emoji_in_captions_is_optional_and_uses_licensed_font(self):
         cues = [{"start": 0.0, "end": 2.0, "text": "Este truco funciona", "words": []}]

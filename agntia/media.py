@@ -42,6 +42,8 @@ def run(args: list[str], timeout: int = 7200, cwd=None):
     except subprocess.TimeoutExpired:
         raise ValueError("El proceso de vídeo ha superado el tiempo máximo") from None
     except subprocess.CalledProcessError as exc:
+        if exc.returncode < 0:
+            raise ValueError("El servidor ha cortado el trabajo, casi siempre por falta de memoria. Prueba con menos cortes o con la vista previa.") from None
         # Local paths may occur here; never include API secrets in command arguments.
         raise ValueError("FFmpeg/ffprobe: " + exc.stderr[-1800:]) from None
 
@@ -182,6 +184,60 @@ def compose(project: dict, plan: Plan, settings: Settings, cues, width: int, hei
     return inputs, ";".join(chain)
 
 
+XFADE = {"mix": "dissolve", "slide": "slideleft", "zoom": "zoomin", "fade": "fadeblack"}
+
+
+def join_with_transitions(plan: Plan, parts: list[Path], starts: list[float], transitions, total: float, work: Path, preview: bool) -> None:
+    """Une los cortes en joined.mp4 abriendo como mucho dos videos a la vez.
+
+    Un solo ffmpeg con todos los cortes gasta unos 120 MB por corte en 1080p y agota la memoria.
+    Aqui cada cruce es un trozo propio y el resto de cada corte otro; los limites van en fotogramas enteros.
+    """
+    rate = 25
+    encode = ["-an", "-c:v", "libx264", "-preset", "ultrafast" if preview else "fast", "-crf", "27" if preview else "21", "-threads", "2", "-pix_fmt", "yuv420p"]
+    base = ["ffmpeg", "-nostdin", "-v", "error", "-y", "-threads", "2"]
+    begin = [round(at * rate) for at in starts]
+    overlap = [0] + [round(seconds * rate) for _index, seconds, _at in transitions] + [0]
+    finish = [begin[n + 1] + overlap[n + 1] for n in range(len(parts) - 1)] + [round(total * rate)]
+    # Un corte sin fotogramas propios (menos de 1/25 s) no rompe el montaje.
+    size = [max(0, end - start) for start, end in zip(begin, finish)]
+
+    def clip(source: str, name: str, first: int, last: int) -> str:
+        # Mismo reloj en todos los trozos; si al corte le falta un fotograma se repite el ultimo.
+        return f"[{source}]fps={rate},tpad=stop_mode=clone:stop=3,trim=start_frame={first}:end_frame={last},setpts=PTS-STARTPTS,fps={rate},settb=AVTB,setsar=1[{name}]"
+
+    pieces = []
+    for number, part in enumerate(parts):
+        cross = min(overlap[number], size[number], size[number - 1]) if number else 0
+        if cross > 0:
+            transition = plan.segments[number].transition
+            kind = XFADE.get(transition.type if transition else "mix", "dissolve")
+            name = f"cross-{number:04d}.mp4"
+            run(base + ["-i", parts[number - 1].name, "-i", part.name, "-filter_complex_threads", "1", "-filter_complex",
+                        clip("0:v", "a", size[number - 1] - cross, size[number - 1]) + ";" + clip("1:v", "b", 0, cross)
+                        + f";[a][b]xfade=transition={kind}:duration={cross / rate:.3f}:offset=0,fps={rate}[v]",
+                        "-map", "[v]", "-frames:v", str(cross), *encode, name], cwd=work)
+            pieces.append(name)
+        first, last = cross, size[number] - overlap[number + 1]
+        if last > first:
+            name = f"body-{number:04d}.mp4"
+            run(base + ["-i", part.name, "-filter_complex_threads", "1", "-filter_complex", clip("0:v", "v", first, last), "-map", "[v]", "-frames:v", str(last - first), *encode, name], cwd=work)
+            pieces.append(name)
+    (work / "concat.txt").write_text("\n".join(f"file '{name}'" for name in pieces), encoding="utf-8")
+
+    # El sonido de todos los cortes cabe de sobra: aqui no se abre ningun video.
+    args, chain, current = list(base), [], "a0n"
+    for part in parts:
+        args += ["-vn", "-i", part.name]
+    for number in range(len(parts)):
+        chain.append(f"[{number}:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,asetpts=PTS-STARTPTS[a{number}n]")
+    for index, seconds, _at in transitions:
+        chain.append(f"[{current}][a{index}n]" + (f"acrossfade=d={seconds:.3f}:c1=tri:c2=tri" if seconds > 0 else "concat=n=2:v=0:a=1") + f"[xa{index}]")
+        current = f"xa{index}"
+    run(args + ["-filter_complex", ";".join(chain), "-filter_complex_threads", "1", "-map", f"[{current}]", "-t", f"{total:.3f}", "-c:a", "aac", "-ac", "2", "-ar", "48000", "sound.m4a"], cwd=work)
+    run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", "concat.txt", "-i", "sound.m4a", "-map", "0:v:0", "-map", "1:a:0", "-c", "copy", "joined.mp4"], cwd=work)
+
+
 def render(project: dict, plan: Plan, target: Path, vertical=False, preview=True, cues=None, timeline_start=0.0, progress=None, clip=True, square=False):
     from . import audio as audio_effects
     if not plan.segments:
@@ -228,31 +284,7 @@ def render(project: dict, plan: Plan, target: Path, vertical=False, preview=True
         transitions = [(index, timing.transition_seconds(plan.segments[index], plan.segments[index - 1]), starts[index])
                        for index in range(1, len(plan.segments))]
         if any(seconds > 0 for _index, seconds, _at in transitions):
-            # Transiciones de verdad (xfade/acrossfade) con los mismos tiempos que el resto del montaje.
-            kinds = {"mix": "dissolve", "slide": "slideleft", "zoom": "zoomin", "fade": "fadeblack"}
-            args = ["ffmpeg", "-nostdin", "-v", "error", "-y", "-threads", "2"]
-            for part in joined:
-                args += ["-i", part.name]
-            chain, vcur, acur = [], "v0n", "a0n"
-            for number in range(len(joined)):
-                # Mismo reloj y formato en todos los trozos: xfade no admite bases de tiempo distintas.
-                chain.append(f"[{number}:v]settb=AVTB,setpts=PTS-STARTPTS,fps=25,settb=AVTB[v{number}n]")
-                chain.append(f"[{number}:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,asetpts=PTS-STARTPTS[a{number}n]")
-            for index, seconds, at in transitions:
-                if seconds > 0:
-                    kind = plan.segments[index].transition.type if plan.segments[index].transition else "mix"
-                    chain.append(f"[{vcur}][v{index}n]xfade=transition={kinds.get(kind, 'dissolve')}:duration={seconds:.3f}:offset={at:.3f},fps=25,settb=AVTB,setsar=1[xv{index}]")
-                    chain.append(f"[{acur}][a{index}n]acrossfade=d={seconds:.3f}:c1=tri:c2=tri[xa{index}]")
-                    vcur, acur = f"xv{index}", f"xa{index}"
-                else:
-                    chain.append(f"[{vcur}][v{index}n]concat=n=2:v=1:a=0[xv{index}]")
-                    chain.append(f"[{acur}][a{index}n]concat=n=2:v=0:a=1[xa{index}]")
-                    chain.append(f"[xv{index}]settb=AVTB[xs{index}]")
-                    vcur, acur = f"xs{index}", f"xa{index}"
-            args += ["-filter_complex", ";".join(chain), "-filter_complex_threads", "1", "-map", f"[{vcur}]", "-map", f"[{acur}]",
-                     "-t", f"{duration_total:.3f}", "-c:v", "libx264", "-preset", "ultrafast" if preview else "fast", "-crf", "27" if preview else "21",
-                     "-threads", "2", "-pix_fmt", "yuv420p", "-c:a", "aac", "-ac", "2", "-ar", "48000", "joined.mp4"]
-            run(args, cwd=work)
+            join_with_transitions(plan, joined, starts, transitions, duration_total, work, preview)
         else:
             (work / "concat.txt").write_text("\n".join(pieces), encoding="utf-8")
             run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", "concat.txt", "-c", "copy", "joined.mp4"], cwd=work)

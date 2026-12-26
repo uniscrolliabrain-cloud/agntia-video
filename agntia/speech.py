@@ -79,21 +79,22 @@ def propose(project: dict, plan: Plan, level: str = "suave") -> dict:
         else:
             index += 1
 
-    # 2. Frases repetidas (2 a 5 palabras): se queda la ultima.
+    # 2. Frase empezada y vuelta a empezar: se queda la ultima. Tiene que ser seguida, dentro de la misma
+    # frase: «de la mudanza ... de la cocina» no es un tropiezo.
     if strength >= 1:
         for size in (5, 4, 3, 2):
             for start in range(0, len(words) - size + 1):
-                if any(i in marked for i in range(start, start + size)):
-                    continue
                 phrase = tokens[start:start + size]
-                if any(not token for token in phrase):
+                if any(i in marked for i in range(start, start + size)) or not all(phrase):
                     continue
-                for later in range(start + size, len(words) - size + 1):
-                    if words[later]["start"] - words[start + size - 1]["end"] > 8.0:
+                for later in range(start + size, min(start + size + (3 if size >= 3 else 1), len(words) - size + 1)):
+                    if any(str(words[i]["text"]).rstrip().endswith(SENTENCE_END) for i in range(start, later)):
+                        break
+                    if words[later]["start"] - words[start + size - 1]["end"] > 3.0:
                         break
                     if tokens[later:later + size] == phrase and not any(i in marked for i in range(later, later + size)):
-                        for i in range(start, start + size):
-                            marked[i] = "frase repetida"
+                        for i in range(start, later):
+                            marked.setdefault(i, "frase repetida")
                         break
 
     # 3. Muletillas. Las palabras con sentido solo salen con pausa o repeticion.
@@ -112,7 +113,8 @@ def propose(project: dict, plan: Plan, level: str = "suave") -> dict:
         conditional = token in CONDITIONAL or phrase in CONDITIONAL
         if not conditional:
             continue
-        if strength >= 1 and (pause_before >= 0.25 or pause_after >= 0.25 or (sentence_start and pause_after >= 0.15) or token in marked):
+        # Suelta entre dos pausas, o abriendo la frase: con una sola pausa puede ser parte de ella («es verdad.»).
+        if strength >= 1 and ((sentence_start or pause_before >= 0.25) and pause_after >= 0.15):
             marked[i] = "muletilla"
             if phrase in CONDITIONAL and i + 1 < len(words):
                 marked[i + 1] = "muletilla"
@@ -184,12 +186,11 @@ def apply(project: dict, plan: Plan, intervals: list[list[float]]) -> Plan:
     if not intervals:
         return plan
     pieces: list[dict] = []
-    cursor = 0.0
+    starts = timing.segment_starts(plan)
     ordered = sorted((max(0.0, float(a)), min(timing.plan_length(plan), float(b))) for a, b in intervals if b > a)
-    for segment in plan.segments:
+    for segment, begin in zip(plan.segments, starts):
         length = timing.segment_length(segment)
-        begin, end = cursor, cursor + length
-        cursor = end
+        end = begin + length
         keeps = [[0.0, length]]
         for left, right in ordered:
             a, b = max(left, begin) - begin, min(right, end) - begin
