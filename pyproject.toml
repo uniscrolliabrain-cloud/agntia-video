@@ -13,7 +13,7 @@ dependencies = ["fastapi>=0.115,<1", "uvicorn>=0.30,<1", "httpx>=0.27,<1", "pyth
 dev = ["pytest>=8,<10", "playwright>=1.49,<2"]
 # Transcripcion local opcional con tiempo por palabra (Paso 17). Se instala solo
 # donde haga falta; el modelo se incluye al construir la imagen, no se descarga al usar.
-whisper = ["faster-whisper==1.1.1"]
+whisper = ["faster-whisper==1.1.1", "requests>=2.32,<3"]
 
 [tool.setuptools.package-data]
 agntia = ["static/*", "resources/*", "resources/fonts/*"]
