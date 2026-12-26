@@ -235,8 +235,11 @@ def delete_preview_group(pid: str, group: str):
 
 
 def create(name: str) -> dict:
+    settings = Settings().model_dump()
+    # Los montajes nuevos nacen con el nivel de sonido nuevo (-14 LUFS) y la vision apagada.
+    settings.update(audio_profile="v2", vision=False)
     project = {"id": uuid.uuid4().hex, "name": name, "assets": [], "briefing": "", "messages": [],
-               "settings": Settings().model_dump(),
+               "settings": settings,
                "plan": {"segments": [], "clips": []}, "revision": 0,
                "changes": [], "change_seq": 0, "seen_groups": []}
     write(project)
