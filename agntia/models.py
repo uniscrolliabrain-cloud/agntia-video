@@ -22,10 +22,13 @@ class MusicSettings(StrictModel):
 
 class CaptionStyle(StrictModel):
     """Aspecto de los subtitulos; el panel y la exportacion usan los mismos campos."""
-    template: Literal["clean", "highlight", "word"] = "clean"
+    template: Literal["clean", "highlight", "word", "bounce", "pop"] = "clean"
     color: str = Field(default="#ffffff", pattern=r"^#[0-9a-fA-F]{6}$")
+    accent: str = Field(default="#ffd166", pattern=r"^#[0-9a-fA-F]{6}$")
     size: int = Field(default=44, ge=16, le=120)
-    position: Literal["bottom", "middle", "top"] = "bottom"
+    position: Literal["bottom", "middle", "top", "auto"] = "bottom"
+    # Emoji opcional: solo se dibuja si esta la fuente con licencia incluida.
+    emoji: bool = False
 
 
 class Settings(StrictModel):
@@ -38,6 +41,11 @@ class Settings(StrictModel):
     voice_strength: float = Field(default=0.8, ge=0, le=1)
     music: MusicSettings = Field(default_factory=MusicSettings)
     caption_style: CaptionStyle = Field(default_factory=CaptionStyle)
+    # Ver imagenes (enviar algunos fotogramas a Google) es opcional y apagado por defecto.
+    vision: bool = False
+    # Los montajes nuevos usan -14 LUFS; los antiguos conservan su -16.
+    audio_profile: Literal["legacy", "v2"] = "legacy"
+    style: Literal["dynamic", "elegant", "interview", "ad"] | None = None
 
 
 def validate_settings(settings: Settings, assets: list[dict]) -> Settings:
@@ -66,9 +74,9 @@ class Color(StrictModel):
 
 
 class Overlay(StrictModel):
-    """Titulo o imagen encima del video. Tiempos del montaje; x e y son el centro (0-1)."""
+    """Titulo, imagen o toma de apoyo encima del video. Tiempos del montaje; x e y son el centro (0-1)."""
     id: str = Field(default_factory=lambda: uuid.uuid4().hex, min_length=1, max_length=64)
-    kind: Literal["text", "image"] = "text"
+    kind: Literal["text", "image", "video"] = "text"
     text: str = Field(default="", max_length=200)
     asset_id: str | None = None
     start: float = Field(ge=0)
@@ -87,9 +95,15 @@ class Overlay(StrictModel):
             raise ValueError("El título o la imagen debe durar al menos 0,1 s")
         if self.kind == "text" and not self.text.strip():
             raise ValueError("Escribe el texto del título")
-        if self.kind == "image" and not self.asset_id:
-            raise ValueError("Elige la imagen que va encima")
+        if self.kind in ("image", "video") and not self.asset_id:
+            raise ValueError("Elige la imagen o toma de apoyo que va encima")
         return self
+
+
+class Transition(StrictModel):
+    """Transicion hacia este corte desde el anterior. Acorta el montaje lo que duran."""
+    type: Literal["mix", "slide", "zoom", "fade"] = "mix"
+    seconds: float = Field(default=0.35, ge=0.1, le=1.5)
 
 
 class Segment(StrictModel):
@@ -105,6 +119,7 @@ class Segment(StrictModel):
     fade_in: float = Field(default=0, ge=0, le=2)
     fade_out: float = Field(default=0, ge=0, le=2)
     fade_color: Literal["black", "white"] = "black"
+    transition: Transition | None = None
 
     @model_validator(mode="after")
     def ordered(self):
@@ -199,6 +214,8 @@ def validate_plan(plan: Plan, assets: list[dict]) -> Plan:
             raise ValueError("Los títulos y las imágenes deben estar dentro del montaje")
         if overlay.kind == "image" and not index.get(overlay.asset_id, {}).get("is_image"):
             raise ValueError("Esa imagen no está en el montaje")
+        if overlay.kind == "video" and not index.get(overlay.asset_id, {}).get("has_video"):
+            raise ValueError("Esa toma de apoyo no es un vídeo del montaje")
     seen: set[str] = set()
     for subtitle in plan.subtitles or []:
         if subtitle.id in seen:
@@ -231,6 +248,8 @@ def slice_plan(plan: Plan, start: float, end: float) -> Plan:
     subtitles = None if plan.subtitles is None else [s.model_dump() for s in plan.subtitles]
     overlays = [{**o.model_dump(), "start": max(start, o.start) - start, "end": min(end, o.end) - start}
                 for o in plan.overlays if min(end, o.end) - max(start, o.start) >= 0.1]
+    if result:
+        result[0].transition = None
     return Plan(segments=result, captions=captions, subtitles=subtitles, overlays=overlays)
 
 
