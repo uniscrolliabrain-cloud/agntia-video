@@ -1,9 +1,12 @@
 FROM python:3.12-slim
-RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg fonts-dejavu-core && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY pyproject.toml README.md ./
 COPY agntia ./agntia
-RUN pip install --no-cache-dir . && useradd --create-home --uid 10001 agntia && mkdir -p /app/data /app/inbox && chown -R agntia:agntia /app
+# El motor incluye faster-whisper (small, int8) y su modelo para transcribir sin
+# descargar nada al usarlo. La fuente de títulos y subtítulos va dentro de agntia/resources/fonts.
+RUN pip install --no-cache-dir '.[whisper]' && python -c "from huggingface_hub import snapshot_download; snapshot_download('Systran/faster-whisper-small', local_dir='/app/models/faster-whisper-small')" && useradd --create-home --uid 10001 agntia && mkdir -p /app/data /app/inbox && chown -R agntia:agntia /app
+ENV AGNTIA_WHISPER_MODEL_DIR=/app/models/faster-whisper-small
 USER agntia
 EXPOSE 8000
 CMD ["python", "-m", "uvicorn", "agntia.app:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1"]

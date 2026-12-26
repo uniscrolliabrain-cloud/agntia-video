@@ -16,3 +16,9 @@ El modelo tiene su propia licencia y no queda relicenciado como MIT. El código 
 ## FFmpeg
 
 Se utiliza como ejecutable externo. Su licencia y las de los códecs dependen de la compilación instalada. El Dockerfile instala el paquete FFmpeg de la distribución base. No se incorpora su código al paquete Python.
+
+## Subtitulos y transcripcion (opcional)
+
+- **faster-whisper 1.1.1** (extra `whisper`): licencia MIT. Implementacion CTranslate2 de Whisper para transcribir en local con tiempos por palabra.
+- **Modelo Systran/faster-whisper-small**: convertido de Whisper (OpenAI), licencia MIT. Se descarga solo al construir la imagen (`/app/models/faster-whisper-small`) y se usa en CPU con `compute_type="int8"`.
+- **Instrument Sans** (`agntia/resources/fonts`, SIL Open Font License 1.1, texto completo en `OFL.txt`): fuente de títulos y subtítulos. Son los subconjuntos latinos de `@fontsource/instrument-sans` unidos en un archivo por grosor; el panel de Agentia Code usa la misma familia, así lo exportado se parece a lo que se ve.

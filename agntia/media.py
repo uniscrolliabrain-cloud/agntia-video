@@ -1,17 +1,42 @@
 import json
+import shutil
 import subprocess
 import tempfile
+import time
 from pathlib import Path
 
+from . import captions as caption_tools
+from . import timing
 from .models import Plan, Settings, validate_settings
 from .storage import asset_path
 
 EXTENSIONS = {".mp4", ".mov", ".mkv", ".webm", ".avi", ".mp3", ".wav", ".m4a", ".aac", ".flac", ".ogg"}
+IMAGES = {".png", ".jpg", ".jpeg", ".webp"}
+EXTENSIONS |= IMAGES
 
 
 def run(args: list[str], timeout: int = 7200, cwd=None):
+    from . import jobs
+    deadline = time.monotonic() + timeout
     try:
-        return subprocess.run(args, capture_output=True, text=True, check=True, timeout=timeout, cwd=cwd)
+        with subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors="replace", cwd=cwd) as process:
+            while True:
+                try:
+                    out, err = process.communicate(timeout=0.5)
+                    break
+                except subprocess.TimeoutExpired:
+                    # Parar corta el trabajo en el acto, no al terminar el corte.
+                    if jobs.cancelled():
+                        process.kill()
+                        process.communicate()
+                        raise ValueError("Cancelado") from None
+                    if time.monotonic() > deadline:
+                        process.kill()
+                        process.communicate()
+                        raise
+        if process.returncode:
+            raise subprocess.CalledProcessError(process.returncode, args, out, err)
+        return subprocess.CompletedProcess(args, 0, out, err)
     except FileNotFoundError:
         raise ValueError("Instala FFmpeg y ffprobe y añádelos al PATH") from None
     except subprocess.TimeoutExpired:
@@ -24,6 +49,12 @@ def run(args: list[str], timeout: int = 7200, cwd=None):
 def probe(path: Path) -> dict:
     result = json.loads(run(["ffprobe", "-v", "error", "-show_format", "-show_streams", "-of", "json", str(path)], timeout=60).stdout)
     streams = result.get("streams", [])
+    if path.suffix.lower() in IMAGES:
+        picture = next((s for s in streams if s["codec_type"] == "video"), None)
+        width, height = int((picture or {}).get("width", 0)), int((picture or {}).get("height", 0))
+        if not 0 < width <= 12000 or not 0 < height <= 12000:
+            raise ValueError("No se ha podido leer esa imagen")
+        return {"duration": 5.0, "has_video": False, "has_audio": False, "is_image": True, "width": width, "height": height}
     duration = float(result.get("format", {}).get("duration", 0))
     if not 0 < duration < 86400:
         raise ValueError("El archivo necesita una duración válida inferior a 24 horas")
@@ -57,6 +88,61 @@ def resize(width: int, height: int, fit: str) -> str:
     return f"scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color=0x10121a,setsar=1,fps=25"
 
 
+def look(segment, duration: float, width: int, height: int) -> str:
+    """Zoom, color y fundidos de un corte. El panel hace las mismas cuentas con CSS."""
+    filters = []
+    zoom = segment.zoom
+    if zoom and (zoom.start > 1 or zoom.end > 1):
+        # Se amplía antes para que el movimiento no vaya a saltos de un píxel.
+        frames = max(1, round(duration * 25) - 1)
+        filters += [f"scale={width * 2}:{height * 2}", f"zoompan=z='{zoom.start}+({zoom.end}-{zoom.start})*min(on/{frames},1)'"
+                    f":x='(iw-iw/zoom)*{zoom.x}':y='(ih-ih/zoom)*{zoom.y}':d=1:s={width}x{height}:fps=25", "setsar=1"]
+    color = segment.color
+    if color and (color.brightness != 1 or color.contrast != 1):
+        level = f"clip((val*{color.brightness}-127.5)*{color.contrast}+127.5,0,255)"
+        filters += ["format=gbrp", f"lutrgb=r='{level}':g='{level}':b='{level}'"]
+    if color and color.saturation != 1:
+        # La matriz de saturate() en CSS: así el gris de cada color es el mismo que en el panel.
+        s, luma = color.saturation, (0.213, 0.715, 0.072)
+        rows = ":".join(f"{out}{src}={luma[n] * (1 - s) + (s if out == src else 0):.4f}" for out in "rgb" for n, src in enumerate("rgb"))
+        filters += ["format=gbrp", f"colorchannelmixer={rows}"]
+    if segment.fade_in > 0:
+        filters.append(f"fade=t=in:st=0:d={min(segment.fade_in, duration)}:color={segment.fade_color}")
+    if segment.fade_out > 0:
+        size = min(segment.fade_out, duration)
+        filters.append(f"fade=t=out:st={duration - size}:d={size}:color={segment.fade_color}")
+    return "".join("," + item for item in filters)
+
+
+def compose(project: dict, plan: Plan, settings: Settings, cues, width: int, height: int, work: Path, first_input: int) -> tuple[list[str], str]:
+    """Imágenes, títulos y subtítulos encima del montaje, en ese orden."""
+    assets = {a["id"]: a for a in project["assets"]}
+    inputs, chain, current = [], [], "0:v"
+    for number, item in enumerate(o for o in plan.overlays if o.kind == "image"):
+        index = first_input + number
+        inputs += ["-loop", "1", "-framerate", "25", "-t", str(item.end), "-i", str(asset_path(project["id"], assets[item.asset_id]))]
+        fade = f",fade=t=in:st={item.start}:d=0.25:alpha=1,fade=t=out:st={max(item.start, item.end - 0.25)}:d=0.25:alpha=1" if item.fade else ""
+        chain.append(f"[{index}:v]format=rgba,scale={max(2, round(width * item.size / 100))}:-1{fade}[i{number}]")
+        chain.append(f"[{current}][i{number}]overlay=x={round(width * item.x)}-w/2:y={round(height * item.y)}-h/2:eof_action=pass:enable='between(t,{item.start},{item.end})'[v{number}]")
+        current = f"v{number}"
+    texts = [o for o in plan.overlays if o.kind == "text"]
+    burned = []
+    if texts:
+        (work / "titles.ass").write_text(caption_tools.titles_ass(texts, width, height), encoding="utf-8")
+        burned.append("subtitles=titles.ass:fontsdir=fonts")
+    if cues:
+        (work / "subtitles.ass").write_text(caption_tools.ass(cues, settings.caption_style, width, height), encoding="utf-8")
+        burned.append("subtitles=subtitles.ass:fontsdir=fonts")
+    if burned:
+        shutil.copytree(caption_tools.FONTS, work / "fonts")
+        chain.append(f"[{current}]{','.join(burned)}[vout]")
+        current = "vout"
+    if not chain:
+        return [], ""
+    chain.append(f"[{current}]format=yuv420p[outv]")
+    return inputs, ";".join(chain)
+
+
 def render(project: dict, plan: Plan, target: Path, vertical=False, preview=True, cues=None, timeline_start=0.0, progress=None, clip=True):
     from . import audio as audio_effects
     if not plan.segments:
@@ -65,14 +151,14 @@ def render(project: dict, plan: Plan, target: Path, vertical=False, preview=True
     assets = {a["id"]: a for a in project["assets"]}
     settings = validate_settings(Settings.model_validate(project["settings"]), project["assets"])
     music = assets.get(settings.music.asset_id)
-    duration_total = sum(s.end-s.start for s in plan.segments)
+    duration_total = timing.plan_length(plan)
     target.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="render-", dir=target.parent) as directory:
         work = Path(directory)
         pieces = []
         for number, segment in enumerate(plan.segments):
             source = assets[segment.asset_id]
-            duration = segment.end - segment.start
+            duration = timing.segment_length(segment)
             if progress:
                 progress(f"Corte {number + 1} de {len(plan.segments)}")
             args = ["ffmpeg", "-nostdin", "-v", "error", "-y", "-threads", "2"]
@@ -87,8 +173,8 @@ def render(project: dict, plan: Plan, target: Path, vertical=False, preview=True
             else:
                 args += ["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo"]
             output = work / f"part-{number:04d}.mp4"
-            args += ["-t", str(duration), "-map", "0:v:0", "-map", "1:a:0", "-vf", resize(width, height, project["settings"]["fit"]),
-                     "-af", "aresample=48000", "-c:v", "libx264", "-preset", "ultrafast" if preview else "fast", "-crf", "27" if preview else "21",
+            args += ["-t", str(duration), "-map", "0:v:0", "-map", "1:a:0", "-vf", f"setpts=(PTS-STARTPTS)/{segment.speed}," + resize(width, height, project["settings"]["fit"]) + look(segment, duration, width, height),
+                     "-af", "aresample=48000" + (f",atempo={segment.speed}" if segment.speed != 1 else ""), "-c:v", "libx264", "-preset", "ultrafast" if preview else "fast", "-crf", "27" if preview else "21",
                      "-threads", "2", "-filter_threads", "1", "-pix_fmt", "yuv420p", "-c:a", "aac", "-ac", "2", "-ar", "48000", str(output)]
             run(args)
             pieces.append(f"file '{output.name}'")
@@ -109,19 +195,25 @@ def render(project: dict, plan: Plan, target: Path, vertical=False, preview=True
             if settings.music.loop:
                 args += ["-stream_loop", "-1"]
             args += ["-i", "music.wav"]
-        args += ["-filter_complex_threads", "1", "-filter_complex", audio_effects.mix_filter(settings, duration_total, music, timeline_start), "-map", "0:v:0", "-map", "[outa]", "-t", str(duration_total)]
-        if cues:
-            (work / "subtitles.srt").write_text(srt(cues), encoding="utf-8")
-            args += ["-vf", "subtitles=subtitles.srt", "-c:v", "libx264", "-preset", "ultrafast" if preview else "fast", "-crf", "25" if preview else "21", "-threads", "2", "-filter_threads", "1"]
+        extra, picture = compose(project, plan, settings, cues, width, height, work, 2 if music else 1)
+        mix = audio_effects.mix_filter(settings, duration_total, music, timeline_start)
+        args += extra + ["-filter_complex_threads", "1", "-filter_complex", mix + (";" + picture if picture else ""), "-map", "[outv]" if picture else "0:v:0", "-map", "[outa]", "-t", str(duration_total)]
+        if picture:
+            args += ["-c:v", "libx264", "-preset", "ultrafast" if preview else "fast", "-crf", "25" if preview else "21", "-threads", "2", "-filter_threads", "1"]
         else:
             args += ["-c:v", "copy"]
         args += ["-c:a", "aac", "-movflags", "+faststart", str(target.resolve())]
         run(args, cwd=work)
     if cues:
         target.with_suffix(".srt").write_text(srt(cues), encoding="utf-8")
+        target.with_suffix(".ass").write_text(
+            caption_tools.ass(cues, settings.caption_style, width, height), encoding="utf-8")
 
 
 def timeline_cues(project: dict, plan: Plan) -> list[dict]:
+    """Subtitulos en tiempo de montaje: primero subtitles, luego captions antiguos."""
+    if plan.subtitles is not None:
+        return timing.project_subtitles(plan, plan.subtitles)
     if plan.captions is not None:
         return sorted([cue.model_dump() for cue in plan.captions], key=lambda cue: cue["start"])
     assets = {a["id"]: a for a in project["assets"]}
@@ -133,8 +225,8 @@ def timeline_cues(project: dict, plan: Plan) -> list[dict]:
         for item in source.get("analysis", {}).get("transcript", []):
             left, right = max(begin, item["start"]), min(begin + duration, item["end"])
             if right > left and item.get("text", "").strip():
-                cues.append({"start": cursor + left - begin, "end": cursor + right - begin, "text": item["text"]})
-        cursor += duration
+                cues.append({"start": cursor + (left - begin) / segment.speed, "end": cursor + (right - begin) / segment.speed, "text": item["text"]})
+        cursor += timing.segment_length(segment)
     return sorted(cues, key=lambda cue: cue["start"])
 
 
@@ -148,7 +240,7 @@ def thumbnail(project: dict, asset: dict) -> Path:
     with tempfile.TemporaryDirectory(dir=directory) as work:
         temp = Path(work) / "thumb.png"
         args = ["ffmpeg", "-nostdin", "-v", "error", "-y", "-t", "30", "-i", str(asset_path(project["id"], asset))]
-        if asset["has_video"]:
+        if asset["has_video"] or asset.get("is_image"):
             args += ["-vf", "scale=360:204:force_original_aspect_ratio=increase,crop=360:204", "-frames:v", "1"]
         else:
             args += ["-filter_complex", "[0:a]aformat=channel_layouts=mono,showwavespic=s=360x204:colors=0x9a81ed", "-frames:v", "1"]
