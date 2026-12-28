@@ -27,8 +27,43 @@ def segment_length(segment: Any) -> float:
     return max(0.0, length)
 
 
+def transition_seconds(segment: Any, previous: Any = None) -> float:
+    """Segundos que se solapan este corte y el anterior por la transicion."""
+    if previous is None:
+        return 0.0
+    transition = _get(segment, "transition", None)
+    if not transition:
+        return 0.0
+    seconds = float(_get(transition, "seconds", 0.35) or 0)
+    if seconds <= 0:
+        return 0.0
+    return min(seconds, segment_length(segment) * 0.5, segment_length(previous) * 0.5)
+
+
+def _layout(plan: Any) -> tuple[list[Any], list[float], list[float]]:
+    segments = list(_get(plan, "segments", []) or [])
+    starts: list[float] = []
+    ends: list[float] = []
+    cursor = 0.0
+    previous = None
+    for segment in segments:
+        overlap = transition_seconds(segment, previous)
+        start = max(0.0, cursor - overlap) if previous is not None else 0.0
+        starts.append(start)
+        ends.append(start + segment_length(segment))
+        cursor = ends[-1]
+        previous = segment
+    return segments, starts, ends
+
+
+def segment_starts(plan: Any) -> list[float]:
+    """Segundo del montaje en el que empieza cada corte (con transiciones incluidas)."""
+    return _layout(plan)[1]
+
+
 def plan_length(plan: Any) -> float:
-    return sum(segment_length(segment) for segment in (_get(plan, "segments", []) or []))
+    _segments, _starts, ends = _layout(plan)
+    return round(ends[-1], 6) if ends else 0.0
 
 
 def _audio_range(segment: Any) -> tuple[float, float] | None:
@@ -47,19 +82,18 @@ def to_output(plan: Any, asset_id: str, second: float) -> list[float]:
     para la imagen como para la voz de otro archivo (`audio_id`).
     """
     points: list[float] = []
-    cursor = 0.0
-    for segment in _get(plan, "segments", []) or []:
+    segments, starts, _ends = _layout(plan)
+    for index, segment in enumerate(segments):
         speed = segment_speed(segment)
-        length = segment_length(segment)
+        at = starts[index]
         start, end = float(_get(segment, "start")), float(_get(segment, "end"))
         if _get(segment, "asset_id") == asset_id and start - EPS <= second <= end + EPS:
-            points.append(cursor + (min(max(second, start), end) - start) / speed)
+            points.append(at + (min(max(second, start), end) - start) / speed)
         voice = _audio_range(segment)
         if _get(segment, "audio_id") == asset_id and voice:
             begin, finish = voice
             if begin - EPS <= second <= finish + EPS:
-                points.append(cursor + (min(max(second, begin), finish) - begin) / speed)
-        cursor += length
+                points.append(at + (min(max(second, begin), finish) - begin) / speed)
     points.sort()
     unique: list[float] = []
     for point in points:
@@ -70,19 +104,19 @@ def to_output(plan: Any, asset_id: str, second: float) -> list[float]:
 
 def to_source(plan: Any, second: float) -> dict | None:
     """Corte y segundo del archivo que suenan en `second` del montaje."""
-    segments = list(_get(plan, "segments", []) or [])
-    total = plan_length(plan)
+    segments, starts, ends = _layout(plan)
+    total = ends[-1] if ends else 0.0
     if second < -EPS or second > total + EPS:
         return None
-    cursor = 0.0
     for index, segment in enumerate(segments):
         speed = segment_speed(segment)
         length = segment_length(segment)
-        finish = cursor + length
+        start_at = starts[index]
         last = index == len(segments) - 1
+        finish = ends[index] if last else starts[index + 1]
         at_boundary = abs(second - finish) <= EPS and not last
-        if (cursor - EPS <= second <= finish + EPS) and (second < finish - EPS or last or not at_boundary):
-            offset = min(max(second - cursor, 0.0), length) * speed
+        if (start_at - EPS <= second <= finish + EPS) and (second < finish - EPS or last or not at_boundary):
+            offset = min(max(second - start_at, 0.0), length) * speed
             start = float(_get(segment, "start"))
             voice = _audio_range(segment)
             return {
@@ -92,7 +126,6 @@ def to_source(plan: Any, second: float) -> dict | None:
                 "audio_id": _get(segment, "audio_id"),
                 "audio_time": round(voice[0] + offset, 6) if voice else None,
             }
-        cursor = finish
     return None
 
 
@@ -103,10 +136,12 @@ def project_subtitles(plan: Any, subtitles: list[Any]) -> list[dict]:
     conserva y las palabras se reparten entre las partes.
     """
     cues: list[dict] = []
-    cursor = 0.0
-    for segment in _get(plan, "segments", []) or []:
+    segments, starts, ends = _layout(plan)
+    for index, segment in enumerate(segments):
         speed = segment_speed(segment)
-        length = segment_length(segment)
+        at = starts[index]
+        last = index == len(segments) - 1
+        window_end = ends[index] if last else starts[index + 1]
         start, end = float(_get(segment, "start")), float(_get(segment, "end"))
         voice = _audio_range(segment)
         for subtitle in subtitles:
@@ -119,8 +154,10 @@ def project_subtitles(plan: Any, subtitles: list[Any]) -> list[dict]:
             if not source:
                 continue
             begin, finish = source
+            # Lo que cae dentro de la transicion ya no tiene subtitulo encima: lo lleva el corte siguiente.
+            allowed = begin + (window_end - at) * speed
             left = max(begin, float(_get(subtitle, "start")))
-            right = min(finish, float(_get(subtitle, "end")))
+            right = min(finish, float(_get(subtitle, "end")), allowed)
             if right - left <= EPS:
                 continue
             words = []
@@ -131,17 +168,16 @@ def project_subtitles(plan: Any, subtitles: list[Any]) -> list[dict]:
                     continue
                 words.append({
                     "text": _get(word, "text"),
-                    "start": round(cursor + (w_left - begin) / speed, 6),
-                    "end": round(cursor + (w_right - begin) / speed, 6),
+                    "start": round(at + (w_left - begin) / speed, 6),
+                    "end": round(at + (w_right - begin) / speed, 6),
                 })
             cues.append({
                 "id": _get(subtitle, "id"),
-                "start": round(cursor + (left - begin) / speed, 6),
-                "end": round(cursor + (right - begin) / speed, 6),
+                "start": round(at + (left - begin) / speed, 6),
+                "end": round(at + (right - begin) / speed, 6),
                 "text": _get(subtitle, "text"),
                 "words": words,
             })
-        cursor += length
     return sorted(cues, key=lambda cue: (cue["start"], cue["end"]))
 
 
@@ -165,6 +201,8 @@ def cut_segment(segment: dict, left: float, right: float) -> dict:
         piece["fade_in"] = 0.0
     if right < length - EPS and segment.get("fade_out"):
         piece["fade_out"] = 0.0
+    if left > EPS and segment.get("transition"):
+        piece["transition"] = None
     return piece
 
 
@@ -182,14 +220,14 @@ def follow_overlays(before: Any, after: Any) -> list[dict]:
                 begin = float(_get(segment, "start"))
                 pieces.append((_get(segment, "asset_id"), begin + (left - cursor) * speed, begin + (right - cursor) * speed))
             cursor += length
-        found, cursor = [], 0.0
-        for segment in _get(after, "segments", []) or []:
-            length, speed, begin = segment_length(segment), segment_speed(segment), float(_get(segment, "start"))
+        found = []
+        segments_after, starts_after, _ends = _layout(after)
+        for index, segment in enumerate(segments_after):
+            at, speed, begin = starts_after[index], segment_speed(segment), float(_get(segment, "start"))
             for asset, left, right in pieces:
                 a, b = max(left, begin), min(right, float(_get(segment, "end")))
                 if asset == _get(segment, "asset_id") and b - a > EPS:
-                    found.append((cursor + (a - begin) / speed, cursor + (b - begin) / speed))
-            cursor += length
+                    found.append((at + (a - begin) / speed, at + (b - begin) / speed))
         groups: list[list[float]] = []
         for left, right in sorted(found):
             if groups and left - groups[-1][1] <= 0.05:

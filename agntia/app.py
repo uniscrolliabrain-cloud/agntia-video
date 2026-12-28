@@ -18,7 +18,7 @@ from pydantic import Field
 
 import re
 
-from . import audio, captions as caption_tools, jobs, materials, media, providers, storage, timing
+from . import analysis, audio, captions as caption_tools, director, jobs, materials, media, providers, speech, storage, timing
 from .models import Plan, Settings, StrictModel, captions_to_subtitles, slice_plan, validate_plan, validate_settings
 
 app = FastAPI(title="Agntia-video", version="0.4.0")
@@ -98,7 +98,7 @@ def login(data: Login, request: Request):
 
 @app.get("/api/status")
 def status():
-    return {"providers": providers.available(), "live_editor": 2, "captions": caption_tools.active().available(), "ffmpeg": bool(shutil.which("ffmpeg") and shutil.which("ffprobe")), "audio": audio.capabilities(), "inbox": str(storage.INBOX)}
+    return {"providers": providers.available(), "live_editor": 3, "vision": bool(providers.available().get("gemini")), "styles": [{"key": k, **v} for k, v in director.STYLES.items()], "brand": director.read_brand(), "face_detector": analysis.CASCADE.is_file(), "captions": caption_tools.active().available(), "ffmpeg": bool(shutil.which("ffmpeg") and shutil.which("ffprobe")), "audio": audio.capabilities(), "inbox": str(storage.INBOX)}
 
 
 @app.get("/api/openapi.json", include_in_schema=False)
@@ -405,7 +405,7 @@ def live(pid: str):
     materials.ensure(pid, p)
     p = storage.read(pid)
     return {"project": {k: v for k, v in p.items() if k not in ("messages", "beat_undo", "changes")},
-            "captions_ready": caption_tools.active().available(), "can_undo": storage.can_undo(pid), "jobs": jobs.list_jobs(pid)[:12]}
+            "live_editor": 3, "captions_ready": caption_tools.active().available(), "can_undo": storage.can_undo(pid), "jobs": jobs.list_jobs(pid)[:12]}
 
 
 class AssetRole(StrictModel):
@@ -555,6 +555,7 @@ def chat(pid: str, data: ChatMessage):
 
 class RenderRequest(StrictModel):
     mode: Literal["preview", "export"] = "preview"
+    format: Literal["horizontal", "vertical", "square"] | None = None
 
 
 @app.post("/api/projects/{pid}/render")
@@ -569,6 +570,9 @@ def render(pid: str, data: RenderRequest):
         outputs = []
         variants = [("podcast", plan, media.is_vertical(p, plan), 0)] + [(f"clip-{n:02d}", slice_plan(plan, c.start, c.end), True, c.start) for n, c in enumerate(plan.clips, 1)]
         for label, variant, vertical, timeline_start in variants:
+            square = data.format == "square" and label == "podcast"
+            if data.format and label == "podcast":
+                vertical = data.format == "vertical" or (data.format == "auto" and vertical)
             stage = f"{'Previsualizando' if data.mode == 'preview' else 'Exportando'} {label}"
             progress(stage)
             cues = None
@@ -580,7 +584,7 @@ def render(pid: str, data: RenderRequest):
                 if cues and language != "original":
                     cues = providers.translate(cues, language)
             target = directory / f"{label}.mp4"
-            media.render(p, variant, target, vertical=vertical, preview=data.mode == "preview", cues=cues, timeline_start=timeline_start, clip=label != "podcast",
+            media.render(p, variant, target, vertical=vertical, preview=data.mode == "preview", cues=cues, timeline_start=timeline_start, clip=label != "podcast", square=square,
                          progress=lambda step, stage=stage: progress(f"{stage} · {step}"))
             outputs.append({"name": label, "url": f"/api/projects/{pid}/renders/{group}/{target.name}",
                             "srt": f"/api/projects/{pid}/renders/{group}/{label}.srt" if cues else None,
@@ -746,6 +750,183 @@ def cancel_project(pid: str):
     storage.read(pid)
     return {"requested": True, "cancelled": jobs.cancel(pid)}
 
+
+
+# ---------------------------------------------------------------- estilo guapo: marca, ficha, vision, limpieza, polish, cortos
+
+@app.get("/api/brand")
+def get_brand():
+    return {"brand": director.read_brand(), "styles": [{"key": k, **v} for k, v in director.STYLES.items()]}
+
+
+@app.put("/api/brand")
+def put_brand(data: dict[str, Any]):
+    return {"brand": director.write_brand(data)}
+
+
+@app.post("/api/brand/logo")
+def upload_brand_logo(file: UploadFile = File(...)):
+    limit = 5 * 1024 * 1024
+    content = file.file.read(limit + 1)
+    file.file.close()
+    if len(content) > limit:
+        raise ValueError("El logo no puede pasar de 5 MB")
+    return {"brand": director.save_brand_logo(file.filename or "logo.png", content)}
+
+
+@app.get("/api/brand/logo")
+def get_brand_logo():
+    path = director.brand_logo_path()
+    if not path:
+        raise FileNotFoundError("logo")
+    return FileResponse(path)
+
+
+@app.get("/api/projects/{pid}/assets/{aid}/film")
+def asset_film(pid: str, aid: str):
+    p = storage.read(pid)
+    asset = next((a for a in p["assets"] if a["id"] == aid), None)
+    if not asset:
+        raise HTTPException(404, "Archivo no encontrado")
+    return analysis.film(p, asset)
+
+
+@app.post("/api/projects/{pid}/assets/{aid}/film")
+def build_film(pid: str, aid: str):
+    p = storage.read(pid)
+    asset = next((a for a in p["assets"] if a["id"] == aid), None)
+    if not asset:
+        raise HTTPException(404, "Archivo no encontrado")
+    def work(progress):
+        return {"film": analysis.film(p, asset, progress)}
+    return jobs.submit(pid, "film", work, lane="background", dedupe=f"film:{aid}")
+
+
+class SeeRequest(StrictModel):
+    start: float = Field(default=0, ge=0)
+    end: float | None = Field(default=None, ge=0)
+
+
+@app.post("/api/projects/{pid}/see")
+def see_video(pid: str, data: SeeRequest):
+    p = storage.read(pid)
+    plan = validate_plan(Plan.model_validate(p["plan"]), p["assets"])
+    return director.see(p, plan, data.start, data.end)
+
+
+class CleanSpeechRequest(StrictModel):
+    revision: int
+    level: Literal["suave", "normal", "fuerte"] = "suave"
+    apply: bool = False
+
+
+@app.post("/api/projects/{pid}/clean-speech")
+def clean_speech(pid: str, data: CleanSpeechRequest, request: Request):
+    group, actor, tool = change_meta(request)
+    with storage.LOCK:
+        p = storage.read(pid)
+        if p["revision"] != data.revision:
+            raise HTTPException(409, "El proyecto ha cambiado. Lee la versión actual antes de editar.")
+        return speech.clean(p, data.level, data.apply, group, actor, tool or "clean_speech")
+
+
+class AutoZoomRequest(StrictModel):
+    revision: int
+    style: Literal["dynamic", "elegant", "interview", "ad"] = "dynamic"
+
+
+@app.post("/api/projects/{pid}/auto-zoom")
+def zoom_auto(pid: str, data: AutoZoomRequest, request: Request):
+    group, actor, tool = change_meta(request)
+    with storage.LOCK:
+        p = storage.read(pid)
+        if p["revision"] != data.revision:
+            raise HTTPException(409, "El proyecto ha cambiado. Lee la versión actual antes de editar.")
+        before_plan, before_settings = copy.deepcopy(p["plan"]), copy.deepcopy(p["settings"])
+        plan, changed, notes = director.auto_zoom(p, data.style)
+        if changed:
+            p["plan"] = plan.model_dump()
+            p["revision"] += 1
+            storage.record(p, before_plan, before_settings, actor=actor, tool=tool if tool != "edit" else "auto_zoom", group=group)
+            storage.write(p)
+        return {"changed": changed, "notes": notes, "revision": p["revision"]}
+
+
+class PolishRequest(StrictModel):
+    revision: int | None = None
+    style: Literal["dynamic", "elegant", "interview", "ad"] = "dynamic"
+    duration: Literal[30, 60, 90] | None = None
+    format: Literal["horizontal", "vertical", "auto"] | None = None
+
+
+@app.post("/api/projects/{pid}/polish")
+def polish_video(pid: str, data: PolishRequest, request: Request):
+    group, actor, _ = change_meta(request)
+    p = storage.read(pid)
+    if data.revision is not None and data.revision != p["revision"]:
+        raise HTTPException(409, "El proyecto ha cambiado. Lee la versión actual antes de editar.")
+    run_group = group or uuid.uuid4().hex
+    snapshot_revision = p["revision"]
+    def work(progress):
+        return director.polish(pid, data.style, float(data.duration) if data.duration else None, data.format,
+                               run_group, actor, progress)
+    return jobs.submit(pid, "polish", work)
+
+
+class ShortPick(StrictModel):
+    start: float = Field(ge=0)
+    end: float = Field(gt=0)
+    title: str | None = Field(default=None, max_length=120)
+    text: str | None = Field(default=None, max_length=4000)
+
+
+class ShortsRequest(StrictModel):
+    revision: int | None = None
+    picks: list[ShortPick] = Field(min_length=1, max_length=8)
+
+
+@app.get("/api/projects/{pid}/shorts")
+def shorts_list(pid: str, count: int | None = None):
+    p = storage.read(pid)
+    if count is not None and not 3 <= count <= 8:
+        raise ValueError("Pide entre 3 y 8 cortos.")
+    return director.propose_shorts(p, Plan.model_validate(p["plan"]), count)
+
+
+@app.post("/api/projects/{pid}/shorts")
+def shorts_create(pid: str, data: ShortsRequest):
+    p = storage.read(pid)
+    if data.revision is not None and data.revision != p["revision"]:
+        raise HTTPException(409, "El proyecto ha cambiado. Lee la versión actual antes de editar.")
+    made = director.create_shorts(p, [pick.model_dump() for pick in data.picks])
+    return {"projects": made}
+
+
+@app.get("/api/projects/{pid}/covers")
+def covers_list(pid: str):
+    p = storage.read(pid)
+    return director.propose_covers(p, Plan.model_validate(p["plan"]))
+
+
+@app.get("/api/projects/{pid}/covers/{index}.png")
+def cover_file(pid: str, index: int):
+    if index < 0 or index > 2:
+        raise HTTPException(404, "Portada no encontrada")
+    p = storage.read(pid)
+    plan = validate_plan(Plan.model_validate(p["plan"]), p["assets"])
+    return FileResponse(director.cover_image(p, plan, index), media_type="image/png")
+
+
+@app.get("/api/projects/{pid}/texts")
+def publish_texts(pid: str):
+    p = storage.read(pid)
+    return director.publish_texts(p, Plan.model_validate(p["plan"]))
+
+
+@app.get("/api/projects/{pid}/vision")
+def project_vision(pid: str):
+    p = storage.read(pid)
+    return {"vision": bool(p["settings"].get("vision")), "available": bool(providers.available().get("gemini")), "usage": providers.vision_usage()}
 
 @app.get("/api/projects/{pid}/download-plan")
 def download_plan(pid: str):
